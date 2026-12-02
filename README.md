@@ -25,6 +25,17 @@ Al enviar un correo, la extensión propone imputar tiempo a una tarea de Holded:
 
 Código: `public/gmail-send.js` (detección) y `src/components/QuickLogView.tsx` (formulario).
 
+## CRM v2 y Proyectos v2 (v3.1)
+
+- CRM usa **Embudos v2 y Oportunidades v2** (`/v2/crm/funnels`, `/v2/crm/deals`): crear/editar/borrar embudos y etapas, mover, ganar, perder (con motivo), reabrir y eliminar oportunidades; responsable, cierre previsto, probabilidad, etiquetas y "caliente".
+- Proyectos: solo se muestran **activos y completados** (los archivados se ocultan). Nueva vista **Mis tareas** (lista con fechas, prioridad, "Mostrar completadas" y botón de imputar tiempo por fila).
+
+### Ahorro de llamadas a Holded (licencia: 30.000/mes)
+
+- El gateway mantiene cachés compartidas (proyectos 1 h, tareas abiertas `TASKS_TTL_MIN` min, embudos 30 min, empleados 6 h) y las actualiza "en escritura" sin volver a pedir datos.
+- Las tareas completadas y las oportunidades ganadas/perdidas se cargan solo cuando se piden; los tiempos solo al abrir "Horas por día".
+- Variables opcionales: `DAILY_CALL_LIMIT` (por defecto 1500 llamadas/día) y `TASKS_TTL_MIN` (por defecto 180). Contadores en `GET /api/usage`.
+
 ## Despliegue
 
 1. **Rotar la clave de Holded** (la anterior estuvo publicada en el repositorio) y generar una nueva en Holded.

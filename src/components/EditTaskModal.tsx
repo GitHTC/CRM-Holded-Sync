@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { projectsService } from '../services/holded';
 import { useAppContext } from '../context/AppContext';
 import { X, CheckSquare, Trash2, Calendar, AlertCircle, Check } from 'lucide-react';
@@ -21,10 +21,21 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
     priority: task.priority !== undefined ? Number(task.priority) : 0,
     status: task.status || 'todo'
   });
+  // El índice compartido de tareas no incluye la descripción: se pide la tarea completa
+  // (1 llamada) para no sobrescribirla con un texto vacío al guardar.
+  const [fullLoaded, setFullLoaded] = useState(task.description !== undefined);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (fullLoaded || !holdedApiKey || !task.id) return;
+    projectsService.getTask(holdedApiKey, task.id)
+      .then((t: any) => setFormData(f => ({ ...f, description: stripHtml(t?.description || '') })))
+      .catch(() => setError('No se pudo cargar la descripción; no se modificará al guardar.'))
+      .finally(() => setFullLoaded(true));
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,6 +45,7 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
       return;
     }
 
+    if (!fullLoaded) { setError('Espera a que termine de cargar la tarea'); return; }
     setSaving(true);
     setError(null);
     try {

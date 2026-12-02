@@ -35,6 +35,10 @@ import { EditProjectModal } from './EditProjectModal';
 import { EditTaskModal } from './EditTaskModal';
 import { DailyHoursModal } from './DailyHoursModal';
 
+// Estados de tarea que cuentan como cerradas (la API v2 usa cadenas: done, verified…)
+const CLOSED_TASK = new Set(['done', 'verified', 'completed', 'rejected', 'duplicate']);
+const isClosedTask = (t: any) => CLOSED_TASK.has(String(t?.status)) || t?.status === 2;
+
 export function ProjectsView() {
   const { holdedApiKey, holdedUserId, activeTask, setActiveTask, startTime, setStartTime } = useAppContext();
   const [projects, setProjects] = useState<any[]>([]);
@@ -56,7 +60,13 @@ export function ProjectsView() {
 
   // Search and View Mode
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'all' | 'favorites'>('all');
+  const [viewMode, setViewMode] = useState<'all' | 'mine' | 'favorites'>('mine');
+  const [showCompleted, setShowCompleted] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  // Tareas completadas: NO vienen en la carga diaria (solo abiertas). Se piden bajo demanda.
+  const [doneMine, setDoneMine] = useState<any[] | null>(null);
+  const [doneByProject, setDoneByProject] = useState<Record<string, any[]>>({});
+  const [loadingDone, setLoadingDone] = useState<string | null>(null);
   const [favoriteTaskIds, setFavoriteTaskIds] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('holdedSync_favoriteTasks') || '[]');
@@ -161,74 +171,42 @@ export function ProjectsView() {
     }
   };
 
-  const refreshTimesOnly = async () => {
-    if (!holdedApiKey) return;
+  // Tiempos: NO se cargan al abrir. Solo al abrir "Horas por día" (rango reciente) y
+  // se mantienen al día localmente al imputar o borrar (sin volver a pedir nada).
+  const [timesLoaded, setTimesLoaded] = useState(false);
+  const loadTimesOnDemand = async (force = false) => {
+    if (!holdedApiKey || (timesLoaded && !force)) return;
     try {
-      const timesData = await projectsService.getAllTimes(holdedApiKey);
-      const timesArr = Array.isArray(timesData) ? timesData : [];
-      processAndSetTimes(timesArr, tasks);
+      const from = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 10);
+      const timesData = await projectsService.getAllTimes(holdedApiKey, { from, maxPages: 10 });
+      processAndSetTimes(Array.isArray(timesData) ? timesData : [], tasks);
+      setTimesLoaded(true);
     } catch (e) {
-      console.error("Error refreshing times:", e);
+      console.error("Error loading times:", e);
     }
   };
+  const refreshTimesOnly = () => loadTimesOnDemand(true);
 
-  const loadData = async (statusFilter = selectedStatus, isStatusFilterChange = false) => {
+  // 1 llamada de proyectos + 1 de tareas, ambas servidas por la caché compartida del gateway
+  // (no consumen cuota de Holded salvo cuando la caché caduca).
+  const loadData = async (_statusFilter = selectedStatus, _unused = false, forceRefresh = false) => {
     if (!holdedApiKey) return;
     try {
       if (projects.length === 0) setLoading(true);
       setError(null);
-
-      // Fast path: if only changing the project status filter and tasks are already loaded
-      if (isStatusFilterChange && tasks.length > 0) {
-        const projectsData = await projectsService.getProjects(
-          holdedApiKey,
-          statusFilter === 'all' ? undefined : statusFilter
-        ).catch(() => []);
-        setProjects(Array.isArray(projectsData) ? projectsData : []);
-        setLoading(false);
-        return;
-      }
-
-      // Step 1: Concurrently fetch core Projects and Tasks to unblock UI instantly
       const [projectsData, tasksData] = await Promise.all([
-        projectsService.getProjects(
-          holdedApiKey,
-          statusFilter === 'all' ? undefined : statusFilter
-        ).catch(err => {
+        projectsService.getProjects(holdedApiKey, undefined, forceRefresh).catch(err => {
           console.error("Error fetching projects:", err);
           return [];
         }),
-        projectsService.getTasks(holdedApiKey).catch(err => {
+        projectsService.getTasks(holdedApiKey, { refresh: forceRefresh }).catch(err => {
           console.error("Error fetching tasks:", err);
           return [];
         })
       ]);
-
-      const projectsArr = Array.isArray(projectsData) ? projectsData : [];
-      const tasksArr = Array.isArray(tasksData) ? tasksData : [];
-
-      setProjects(projectsArr);
-      setTasks(tasksArr);
-      setLoading(false); // Unblock UI immediately so user sees projects and tasks
-
-      // Step 2: Fetch times and employees in the background (non-blocking)
-      Promise.all([
-        projectsService.getAllTimes(holdedApiKey).catch(err => {
-          console.error("Error fetching times in background:", err);
-          return [];
-        }),
-        teamService.getEmployees(holdedApiKey).catch(() => [])
-      ]).then(([timesData, employeesData]) => {
-        const timesArr = Array.isArray(timesData) ? timesData : [];
-        const employeesArr = Array.isArray(employeesData) ? employeesData : [];
-
-        setEmployees(employeesArr);
-
-        processAndSetTimes(timesArr, tasksArr);
-      }).catch(e => {
-        console.warn("Background data load error:", e);
-      });
-
+      setProjects(Array.isArray(projectsData) ? projectsData : []);
+      setTasks(Array.isArray(tasksData) ? tasksData : []);
+      teamService.getEmployees(holdedApiKey).then(e => setEmployees(Array.isArray(e) ? e : [])).catch(() => {});
     } catch (err: any) {
       setError(err.message || 'Error al cargar los datos de Proyectos');
     } finally {
@@ -237,13 +215,31 @@ export function ProjectsView() {
   };
 
   useEffect(() => {
-    if (isInitialMount.current) {
-      isInitialMount.current = false;
-      loadData(selectedStatus, false);
-    } else {
-      loadData(selectedStatus, true);
+    loadData();
+  }, [holdedApiKey]);
+
+  // «Mostrar completadas» en Mis tareas: se cargan una sola vez (caché del gateway)
+  useEffect(() => {
+    if (!(viewMode === 'mine' && showCompleted) || doneMine !== null || !holdedApiKey) return;
+    setLoadingDone('mine');
+    projectsService.getTasks(holdedApiKey, { mine: true, onlyDone: true })
+      .then(r => setDoneMine(Array.isArray(r) ? r : []))
+      .catch(() => setDoneMine([]))
+      .finally(() => setLoadingDone(null));
+  }, [viewMode, showCompleted, holdedApiKey]);
+
+  const loadDoneForProject = async (projectId: string) => {
+    if (!holdedApiKey || doneByProject[projectId]) return;
+    setLoadingDone(projectId);
+    try {
+      const r = await projectsService.getTasks(holdedApiKey, { projectId, onlyDone: true });
+      setDoneByProject(prev => ({ ...prev, [projectId]: Array.isArray(r) ? r : [] }));
+    } catch {
+      setDoneByProject(prev => ({ ...prev, [projectId]: [] }));
+    } finally {
+      setLoadingDone(null);
     }
-  }, [holdedApiKey, selectedStatus]);
+  };
 
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
@@ -311,7 +307,6 @@ export function ProjectsView() {
       }, ...prev]);
       setSaveSuccess("¡Tiempo registrado exitosamente en Holded v2!");
       setTimeout(() => setSaveSuccess(null), 4000);
-      await refreshTimesOnly();
     } catch (err: any) {
       alert("Error al guardar el tiempo: " + err.message);
     } finally {
@@ -372,7 +367,6 @@ export function ProjectsView() {
       setManualTimeData(prev => ({ ...prev, isOpen: false }));
       setSaveSuccess("¡Tiempo manual registrado con éxito en Holded v2!");
       setTimeout(() => setSaveSuccess(null), 4000);
-      await refreshTimesOnly();
     } catch (err: any) {
       alert("Error al registrar tiempo manual: " + err.message);
     } finally {
@@ -391,7 +385,7 @@ export function ProjectsView() {
         description: newTask.description || null,
         dueDate: newTask.dueDate || null,
         priority: Number(newTask.priority),
-        status: 'todo'
+        status: 'new'
       });
       setIsCreateTaskOpen(false);
       setNewTask({ projectId: '', name: '', description: '', dueDate: '', priority: 0 });
@@ -414,13 +408,7 @@ export function ProjectsView() {
     setTasks(prev => prev.map(t => t.id === task.id ? { ...t, priority: newPriority } : t));
 
     try {
-      await projectsService.updateTask(holdedApiKey, task.id, {
-        name: task.name,
-        description: task.description || '',
-        due_date: task.dueDate || task.due_date || null,
-        priority: newPriority,
-        status: task.status || 'todo'
-      });
+      await projectsService.updateTask(holdedApiKey, task.id, { priority: newPriority });
       setSaveSuccess("Prioridad de la tarea actualizada");
       setTimeout(() => setSaveSuccess(null), 2500);
     } catch (err: any) {
@@ -432,18 +420,11 @@ export function ProjectsView() {
 
   const handleCompleteTaskQuick = async (task: any) => {
     if (!holdedApiKey || !task.id) return;
-    const isCompleted = task.status === 'completed' || task.status === 2;
-    const newStatus = isCompleted ? 'todo' : 'completed';
+    const isCompleted = isClosedTask(task);
+    const newStatus = isCompleted ? 'new' : 'done';
 
     try {
-      await projectsService.updateTask(holdedApiKey, task.id, {
-        name: task.name,
-        description: task.description || '',
-        due_date: task.dueDate || task.due_date || null,
-        priority: task.priority !== undefined ? Number(task.priority) : 0,
-        status: newStatus,
-        assigned_to: task.assignedTo || []
-      });
+      await projectsService.updateTask(holdedApiKey, task.id, { status: newStatus });
 
       setTasks(prev => prev.map(t => t.id === task.id ? { ...t, status: newStatus } : t));
       setSaveSuccess(isCompleted ? "Tarea reabierta" : "¡Tarea marcada como completada en Holded!");
@@ -462,12 +443,13 @@ export function ProjectsView() {
 
   const todayUserSeconds = useMemo(() => {
     return allTimesList.reduce((acc, curr) => {
+      if (curr.userId && holdedUserId && String(curr.userId) !== String(holdedUserId)) return acc;
       const rawDate = curr.date || curr.created_at || curr.createdAt;
       const entryDate = toDateInputValue(rawDate) || todayStr;
       if (entryDate !== todayStr) return acc;
       return acc + (Number(curr.duration) || 0);
     }, 0);
-  }, [allTimesList, todayStr]);
+  }, [allTimesList, todayStr, holdedUserId]);
 
   const formatShortDuration = (secs: number) => {
     const h = Math.floor(secs / 3600);
@@ -478,14 +460,11 @@ export function ProjectsView() {
     return `${h}h ${m}m`;
   };
 
+  // Holded devuelve solo activos (0) y completados (1) no archivados; el filtro es local.
   const statusOptions = [
     { id: 'all', label: 'Todos' },
     { id: 'active', label: 'Activos' },
-    { id: 'in_progress', label: 'En progreso' },
-    { id: 'waiting', label: 'En espera' },
-    { id: 'budgeted', label: 'Presupuestados' },
-    { id: 'completed', label: 'Completados' },
-    { id: 'cancelled', label: 'Cancelados' }
+    { id: 'completed', label: 'Completados' }
   ];
 
   const today = startOfDay(new Date());
@@ -507,6 +486,21 @@ export function ProjectsView() {
     return true;
   });
 
+  // Mis tareas: asignadas a mí (el ID de usuario de Holded), de proyectos activos/completados
+  const myTasksList = useMemo(() => {
+    const me = String(holdedUserId || '');
+    const q = searchQuery.trim().toLowerCase();
+    const rank = (t: any) => (t.dueDate ? new Date(String(t.dueDate).split('/').reverse().join('-')).getTime() || Infinity : Infinity);
+    const seen = new Set<string>();
+    const pool = [...(Array.isArray(tasks) ? tasks : []), ...(showCompleted && doneMine ? doneMine : [])]
+      .filter(t => (seen.has(t.id) ? false : (seen.add(t.id), true)));
+    return pool
+      .filter(t => (t.assignedTo || []).some((a: any) => String(a?.id ?? a) === me))
+      .filter(t => showCompleted || !isClosedTask(t))
+      .filter(t => !q || String(t.name || '').toLowerCase().includes(q))
+      .sort((a, b) => rank(a) - rank(b));
+  }, [tasks, doneMine, holdedUserId, showCompleted, searchQuery]);
+
   // Favorite tasks for 'favorites' mode
   const favoriteTasksList = useMemo(() => {
     return (Array.isArray(tasks) ? tasks : []).filter(t => {
@@ -522,11 +516,13 @@ export function ProjectsView() {
   const projectsWithTasks = (Array.isArray(projects) ? projects : []).map(p => {
     return {
       ...p,
-      myTasks: searchedTasks.filter(t => t.projectId === p.id)
+      myTasks: [...searchedTasks, ...(doneByProject[p.id] || [])].filter(t => t.projectId === p.id)
     };
   });
 
   const filteredProjects = projectsWithTasks.filter(p => {
+    if (selectedStatus === 'active' && Number(p.status) !== 0) return false;
+    if (selectedStatus === 'completed' && Number(p.status) !== 1) return false;
     if (!searchQuery.trim()) return true;
     const projectMatches = p.name?.toLowerCase().includes(searchQuery.toLowerCase());
     const hasMatchingTasks = p.myTasks.length > 0;
@@ -535,7 +531,7 @@ export function ProjectsView() {
 
   const renderTaskItem = (task: any, showProjectBadge = false) => {
     const isTracking = activeTask === task.id;
-    const isDone = task.status === 'completed' || task.status === 2;
+    const isDone = isClosedTask(task);
     const taskProjectId = task.projectId || task.project_id;
     const projectName = taskProjectId ? projectMap[taskProjectId] : null;
 
@@ -693,8 +689,7 @@ export function ProjectsView() {
 
   const renderProjectGroup = (project: any) => {
     const groupTasks = project.myTasks || [];
-    const openTasks = groupTasks.filter((t: any) => t.status !== 'completed' && t.status !== 2);
-    const completedTasks = groupTasks.filter((t: any) => t.status === 'completed' || t.status === 2);
+    
 
     return (
       <div key={project.id} className="mb-6 bg-white border border-gray-100 rounded-2xl overflow-hidden shadow-xs hover:shadow-md transition-all">
@@ -794,6 +789,15 @@ export function ProjectsView() {
             {groupTasks.map((task: any) => renderTaskItem(task, false))}
           </div>
         )}
+        {Number(project.completedTasks) > 0 && !doneByProject[project.id] && (
+          <button
+            onClick={() => loadDoneForProject(project.id)}
+            disabled={loadingDone === project.id}
+            className="w-full py-2 text-[11px] font-bold text-gray-500 hover:text-blue-600 hover:bg-gray-50 border-t border-gray-100 disabled:opacity-50"
+          >
+            {loadingDone === project.id ? 'Cargando…' : `Ver ${project.completedTasks} tarea(s) completada(s)`}
+          </button>
+        )}
       </div>
     );
   };
@@ -817,7 +821,7 @@ export function ProjectsView() {
           
           <div className="flex items-center gap-2.5 w-full sm:w-auto flex-wrap">
             <button
-              onClick={() => setIsDailyHoursOpen(true)}
+              onClick={() => { setIsDailyHoursOpen(true); loadTimesOnDemand(); }}
               className="bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all shadow-2xs shrink-0"
               title="Consultar horas imputadas por día"
             >
@@ -832,10 +836,17 @@ export function ProjectsView() {
             
             <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-gray-200 shadow-2xs ml-auto sm:ml-0">
               <button 
+                onClick={() => setViewMode('mine')}
+                className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1", viewMode === 'mine' ? "bg-blue-600 text-white shadow-xs" : "text-gray-500 hover:bg-gray-50")}
+              >
+                <CheckSquare size={14} />
+                Mis tareas
+              </button>
+              <button 
                 onClick={() => setViewMode('all')}
                 className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1", viewMode === 'all' ? "bg-blue-600 text-white shadow-xs" : "text-gray-500 hover:bg-gray-50")}
               >
-                Todas
+                Proyectos
               </button>
               <button 
                 onClick={() => setViewMode('favorites')}
@@ -877,7 +888,7 @@ export function ProjectsView() {
           <Search size={16} className="absolute left-3 top-3 text-gray-400" />
           <input 
             type="text" 
-            placeholder={viewMode === 'favorites' ? "Buscar en tareas favoritas..." : "Buscar proyectos o tareas..."} 
+            placeholder={viewMode === 'favorites' ? "Buscar en tareas favoritas..." : viewMode === 'mine' ? "Buscar en mis tareas..." : "Buscar proyectos o tareas..."} 
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-4 py-2 bg-white border border-gray-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 shadow-2xs"
@@ -905,7 +916,88 @@ export function ProjectsView() {
         </div>
       )}
       
-      {viewMode === 'favorites' ? (
+      {viewMode === 'mine' ? (
+        /* MIS TAREAS: lista al estilo de Holded (sin columnas de proyecto ni responsable) */
+        <div className="bg-white border border-gray-100 rounded-2xl overflow-hidden shadow-xs">
+          <div className="bg-gray-50/80 px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-3 flex-wrap">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-gray-700">
+              Tareas asignadas a mí ({myTasksList.length})
+            </h3>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-gray-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showCompleted}
+                  onChange={(e) => setShowCompleted(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-blue-600"
+                />
+                Mostrar completadas
+              </label>
+              <button
+                onClick={async () => { setRefreshing(true); await loadData(selectedStatus, false, true); setRefreshing(false); }}
+                disabled={refreshing}
+                className="px-2.5 py-1 rounded-lg border border-gray-200 bg-white text-[11px] font-bold text-gray-600 hover:bg-gray-50 disabled:opacity-50"
+                title="Vuelve a leer las tareas de Holded (como máximo una vez cada 10 minutos para toda la empresa)"
+              >
+                {refreshing ? 'Actualizando…' : 'Actualizar'}
+              </button>
+            </div>
+          </div>
+          <div className="hidden sm:grid grid-cols-[1fr_150px_90px_44px] gap-3 px-4 py-2 text-[10px] font-bold uppercase tracking-wider text-gray-400 border-b border-gray-100">
+            <span>Nombre</span><span>Fechas</span><span>Prioridad</span><span></span>
+          </div>
+          {loadingDone === 'mine' && <div className="px-4 py-2 text-[11px] text-gray-400">Cargando tareas completadas…</div>}
+          {myTasksList.length === 0 ? (
+            <div className="text-center py-14 text-gray-500">
+              <CheckSquare size={36} className="mx-auto text-gray-300 mb-2" />
+              <p className="font-bold text-sm text-gray-700">No tienes tareas asignadas{showCompleted ? '' : ' pendientes'}</p>
+              {!showCompleted && <p className="text-xs text-gray-400 mt-1">Activa «Mostrar completadas» para ver también las cerradas.</p>}
+            </div>
+          ) : (
+            <div className="divide-y divide-gray-100">
+              {myTasksList.map((task: any) => {
+                const done = isClosedTask(task);
+                const pid = task.projectId || task.project_id;
+                const prio = Number(task.priority) || 0;
+                const prioLabel = ['Baja', 'Media', 'Alta', 'Urgente'][prio] || 'Baja';
+                const prioCls = prio === 3 ? 'bg-red-50 text-red-700 border-red-200' : prio === 2 ? 'bg-orange-50 text-orange-700 border-orange-200' : prio === 1 ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-gray-50 text-gray-600 border-gray-200';
+                const overdue = task.dueDate && !done && isDateBefore(task.dueDate, today);
+                return (
+                  <div key={task.id} className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_150px_90px_44px] gap-x-3 gap-y-1 px-4 py-3 items-center hover:bg-gray-50/60">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        onClick={() => handleCompleteTaskQuick(task)}
+                        className={`w-4.5 h-4.5 shrink-0 rounded-md flex items-center justify-center border transition-colors ${done ? 'bg-green-500 border-green-600 text-white' : 'border-gray-300 hover:border-blue-500 text-transparent'}`}
+                        title={done ? 'Marcar como pendiente' : 'Marcar como completada'}
+                      >
+                        <Check size={12} strokeWidth={3} />
+                      </button>
+                      <button onClick={() => setEditTaskData(task)} className={`text-left text-sm font-semibold truncate hover:text-blue-600 ${done ? 'line-through text-gray-400' : 'text-gray-800'}`} title={stripHtml(task.name || '')}>
+                        {stripHtml(task.name || '')}
+                      </button>
+                    </div>
+                    <div className={`hidden sm:flex items-center gap-1.5 text-xs font-medium ${overdue ? 'text-red-500 font-semibold' : 'text-gray-500'}`}>
+                      <Calendar size={13} />
+                      {task.startDate || task.dueDate
+                        ? `${task.startDate ? formatSafeDate(task.startDate, 'd MMM', { locale: es }, '') : ''}${task.startDate && task.dueDate ? ' → ' : ''}${task.dueDate ? formatSafeDate(task.dueDate, 'd MMM', { locale: es }, '') : ''}`
+                        : 'Sin fecha'}
+                    </div>
+                    <span className={`hidden sm:inline-block w-fit text-[10px] uppercase font-bold px-2 py-0.5 rounded-md border ${prioCls}`}>{prioLabel}</span>
+                    <button
+                      onClick={() => openManualTimeModal(task.id, pid)}
+                      disabled={saving}
+                      className="w-8 h-8 rounded-xl bg-white border border-gray-200 text-gray-500 flex items-center justify-center hover:bg-gray-50 hover:border-gray-300 transition-colors shadow-2xs disabled:opacity-50 justify-self-end"
+                      title="Imputar tiempo manualmente"
+                    >
+                      <Clock size={14} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : viewMode === 'favorites' ? (
         /* VISTA EXCLUSIVA DE TAREAS FAVORITAS (SIN AGRUPAR POR PROYECTO) */
         favoriteTasksList.length === 0 ? (
           <div className="text-center py-16 text-gray-500 bg-white rounded-2xl border border-dashed border-gray-200 shadow-xs max-w-md mx-auto">
@@ -1196,7 +1288,6 @@ export function ProjectsView() {
           if (!holdedApiKey) return;
           await projectsService.deleteTimeTracking(holdedApiKey, projectId, timeId);
           setAllTimesList(prev => prev.filter(t => t.id !== timeId));
-          await refreshTimesOnly();
         }}
       />
     </div>

@@ -12,7 +12,7 @@ import { Router, json, type Request, type Response, type NextFunction } from 'ex
 import { createHash } from 'crypto';
 import compression from 'compression';
 
-const HOLDED_BASE = 'https://api.holded.com/api';
+const HOLDED_BASE = process.env.HOLDED_BASE_URL || 'https://api.holded.com/api';
 
 const env = {
   holdedKey: () => (process.env.HOLDED_API_KEY || '').trim(),
@@ -28,6 +28,9 @@ const env = {
 const ALLOWED_PATHS: RegExp[] = [
   /^\/v2\/leads(\/[\w-]+(\/stage)?)?$/,
   /^\/v2\/funnels(\/[\w-]+)?$/,
+  /^\/v2\/crm\/funnels(\/[\w-]+)?$/,
+  /^\/v2\/crm\/deals(\/[\w-]+(\/(move|win|lose|reopen))?)?$/,
+  /^\/v2\/leads\/[\w-]+\/(notes|tasks)(\/[\w-]+)?$/,
   /^\/v2\/contacts(\/[\w-]+)?$/,
   /^\/v2\/events$/,
   /^\/v2\/tasks(\/[\w-]+)?$/,
@@ -100,12 +103,12 @@ function holdedHeaders(): Record<string, string> {
 let employeesCache: { at: number; items: any[] } | null = null;
 
 async function loadEmployees(): Promise<any[]> {
-  if (employeesCache && Date.now() - employeesCache.at < 5 * 60_000) return employeesCache.items;
+  if (employeesCache && Date.now() - employeesCache.at < 6 * 60 * 60_000) return employeesCache.items;
   const items: any[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < 10; page++) {
     const url: string = `${HOLDED_BASE}/v2/employees?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-    const r = await fetch(url, { headers: holdedHeaders() });
+    const r = await holdedGet(url, 'employees');
     if (!r.ok) throw new HttpError(502, `Holded respondió ${r.status} al listar empleados`);
     const body: any = await r.json();
     const batch = Array.isArray(body) ? body : body.items || [];
@@ -137,42 +140,45 @@ function rateLimit(email: string) {
 }
 
 
-// --- Listados completos (proyectos, tareas, tiempos) ---
-// Holded pagina con cursor (máx. 100 por página). En vez de que el navegador pida
-// páginas sueltas con un tope, el servidor recorre TODAS las páginas y devuelve el
-// listado completo. Se cachea 60 s y se invalida con cualquier escritura.
-const AGGREGATED = /^\/v2\/(tasks|projects|project-times)$/;
-const MAX_PAGES: Record<string, number> = { '/v2/tasks': 300, '/v2/projects': 100, '/v2/project-times': 60 };
-const AGG_TTL = 60_000;
-const AGG_BUDGET_MS = 25_000;
-const aggCache = new Map<string, { at: number; promise: Promise<any> }>();
+// --- Caché compartida y contador de llamadas -----------------------------------
+// Holded cobra por llamada (30.000/mes incluidas). Todos los usuarios comparten estas
+// cachés, así que una recarga la paga el servidor UNA vez para toda la empresa.
+// Política: stale-while-revalidate (se sirve lo que hay y se refresca en segundo plano).
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const usage = { day: '', today: 0, month: '', monthTotal: 0, byKind: {} as Record<string, number> };
+function countCall(kind: string) {
+  const d = new Date().toISOString();
+  if (usage.day !== d.slice(0, 10)) { usage.day = d.slice(0, 10); usage.today = 0; }
+  if (usage.month !== d.slice(0, 7)) { usage.month = d.slice(0, 7); usage.monthTotal = 0; usage.byKind = {}; }
+  usage.today++; usage.monthTotal++;
+  usage.byKind[kind] = (usage.byKind[kind] || 0) + 1;
+}
+// Tope diario de seguridad (por defecto 1.500/día ≈ 33.000/mes en 22 días laborables).
+const dailyLimit = () => Number(process.env.DAILY_CALL_LIMIT) || 1500;
 
-async function holdedGet(url: string): Promise<globalThis.Response> {
+async function holdedGet(url: string, kind: string): Promise<globalThis.Response> {
+  countCall(kind);
   let r = await fetch(url, { headers: holdedHeaders() });
   if (r.status === 429) {
     await sleep(1000);
+    countCall(kind);
     r = await fetch(url, { headers: holdedHeaders() });
   }
   return r;
 }
 
-async function fetchAllPages(path: string, query: URLSearchParams) {
-  const started = Date.now();
+async function fetchAllPages(path: string, query: URLSearchParams, kind: string, maxPages = 60, limit = 200): Promise<any[]> {
   const items: any[] = [];
   const seen = new Set<string>();
-  const max = MAX_PAGES[path] || 50;
   let cursor: string | null = null;
-  let truncated = false;
-  for (let page = 0; page < max; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const q = new URLSearchParams(query);
-    q.delete('cursor');
-    q.set('limit', '100');
+    q.set('limit', String(limit));
     if (cursor) q.set('cursor', cursor);
-    const r = await holdedGet(`${HOLDED_BASE}${path}?${q.toString()}`);
+    const r = await holdedGet(`${HOLDED_BASE}${path}?${q.toString()}`, kind);
     if (!r.ok) {
       if (page === 0) throw new HttpError(502, `Holded respondió ${r.status}`);
-      truncated = true;
+      console.warn(`[gateway] ${kind} truncado en página ${page}`);
       break;
     }
     const body: any = await r.json();
@@ -180,30 +186,87 @@ async function fetchAllPages(path: string, query: URLSearchParams) {
     let added = 0;
     for (const it of batch) {
       const id = it && it.id;
-      if (id === undefined || id === null) { items.push(it); added++; continue; }
+      if (id == null) { items.push(it); added++; continue; }
       if (!seen.has(id)) { seen.add(id); items.push(it); added++; }
     }
     if (Array.isArray(body) || !added || !body.has_more || !body.cursor || body.cursor === cursor) break;
     cursor = body.cursor;
-    if (page === max - 1 || Date.now() - started > AGG_BUDGET_MS) { truncated = true; break; }
   }
-  if (truncated) console.warn(`[gateway] listado truncado ${path}: ${items.length} elementos`);
-  return { items, has_more: false, cursor: null, total: items.length, truncated };
+  return items;
 }
 
-function getAllCached(path: string, query: URLSearchParams) {
-  const q = new URLSearchParams(query);
-  q.delete('cursor'); q.delete('limit');
-  q.sort();
-  const key = `${path}?${q.toString()}`;
-  const hit = aggCache.get(key);
-  if (hit && Date.now() - hit.at < AGG_TTL) return hit.promise;
-  const promise = fetchAllPages(path, query);
-  aggCache.set(key, { at: Date.now(), promise });
-  promise.catch(() => aggCache.delete(key));
-  if (aggCache.size > 200) aggCache.clear();
-  return promise;
+interface SharedCache<T> { data: T | null; at: number; loading: Promise<T> | null; }
+function makeShared<T>(ttlMs: number, load: () => Promise<T>, kind: string) {
+  const c: SharedCache<T> = { data: null, at: 0, loading: null };
+  const refresh = () => {
+    if (!c.loading) {
+      if (usage.today >= dailyLimit()) {
+        console.warn(`[gateway] tope diario alcanzado, sin refrescar ${kind}`);
+        return c.data ? Promise.resolve(c.data) : Promise.reject(new HttpError(429, 'Límite diario de llamadas a Holded alcanzado'));
+      }
+      c.loading = load().then(d => { c.data = d; c.at = Date.now(); return d; })
+        .finally(() => { c.loading = null; });
+    }
+    return c.loading;
+  };
+  return {
+    /** force: ignora el TTL (el llamante ya limita la frecuencia). */
+    async get(force = false): Promise<{ data: T; at: number }> {
+      const fresh = c.data && Date.now() - c.at < ttlMs;
+      if (c.data && !force && !fresh) { refresh().catch(() => {}); return { data: c.data, at: c.at }; } // stale: responde ya
+      if (c.data && !force) return { data: c.data, at: c.at };
+      const d = await refresh();
+      return { data: d, at: c.at };
+    },
+    /** Marca como caducada: la próxima lectura devuelve lo cacheado y refresca detrás. */
+    expire() { c.at = 0; },
+    /** Descarta lo cacheado: la próxima lectura espera a Holded (tras crear/editar). */
+    invalidate() { c.data = null; c.at = 0; },
+    peek: () => c.data,
+    patch(fn: (d: T) => T) { if (c.data) c.data = fn(c.data); },
+    age: () => (c.data ? Date.now() - c.at : null),
+  };
 }
+
+// Proyectos: solo activos (0) y completados (1), sin archivados. ~3 llamadas.
+const projectsCache = makeShared<any[]>(60 * 60_000, async () => {
+  const [active, completed] = await Promise.all([
+    fetchAllPages('/v2/projects', new URLSearchParams({ status: 'active' }), 'projects'),
+    fetchAllPages('/v2/projects', new URLSearchParams({ status: 'completed' }), 'projects'),
+  ]);
+  return [...active, ...completed].filter(p => !p.archived);
+}, 'projects');
+
+// Tareas. Holded admite status=open|done pero NO filtra por asignado, así que:
+//  - índice de ABIERTAS (lo que se usa a diario): ~unas pocas llamadas, caché compartida 3 h.
+//  - índice de COMPLETADAS: solo se carga si alguien pide verlas (~25 llamadas), caché 12 h.
+//  - completadas de UN proyecto: 1 llamada, caché 30 min.
+const TASKS_TTL = Number(process.env.TASKS_TTL_MIN || 180) * 60_000;
+const slim = (t: any) => {
+  const { description, ...r } = t || {};
+  return { ...r, comments: Array.isArray(t?.comments) ? t.comments.length : t?.comments };
+};
+const loadTasks = (status: 'open' | 'done', extra?: Record<string, string>) => async () =>
+  (await fetchAllPages('/v2/tasks', new URLSearchParams({ status, ...(extra || {}) }), 'tasks', 300)).map(slim);
+const openTasksCache = makeShared<any[]>(TASKS_TTL, loadTasks('open'), 'tasks-open');
+const doneTasksCache = makeShared<any[]>(12 * 60 * 60_000, loadTasks('done'), 'tasks-done');
+const doneByProject = new Map<string, ReturnType<typeof makeShared<any[]>>>();
+function doneForProject(pid: string) {
+  let c = doneByProject.get(pid);
+  if (!c) {
+    if (doneByProject.size > 300) doneByProject.clear();
+    c = makeShared<any[]>(30 * 60_000, loadTasks('done', { project_id: pid }), 'tasks-done-project');
+    doneByProject.set(pid, c);
+  }
+  return c;
+}
+const CLOSED = new Set(['done', 'verified']); // estados que Holded agrupa como "done"
+const isClosed = (t: any) => CLOSED.has(String(t?.status));
+
+// Embudos CRM v2 (1 llamada, 30 min): llevan etapas, miembros y motivos de pérdida.
+const funnelsCache = makeShared<any[]>(30 * 60_000, () => fetchAllPages('/v2/crm/funnels', new URLSearchParams(), 'funnels', 5), 'funnels');
+let lastForced = 0; // el botón "Actualizar" solo fuerza una recarga completa cada 10 min
+
 
 interface AuthedRequest extends Request {
   userEmail?: string;
@@ -246,6 +309,16 @@ export function createGateway(): Router {
     });
   });
 
+  // Consumo de llamadas del servidor a Holded (solo contadores, sin datos).
+  router.get('/usage', requireUser, (_req, res) => {
+    res.json({
+      day: usage.day, today: usage.today, dailyLimit: dailyLimit(),
+      month: usage.month, monthTotal: usage.monthTotal, byKind: usage.byKind,
+      tasksCacheAgeMin: (openTasksCache.age() ?? -60000) / 60000,
+      note: 'Contadores en memoria de esta instancia; el total oficial está en Holded.',
+    });
+  });
+
   // Proxy a Holded con clave del servidor.
   router.use('/holded', requireUser, async (req: AuthedRequest, res) => {
     try {
@@ -261,14 +334,66 @@ export function createGateway(): Router {
       }
 
       const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-
-      // Listados completos: el servidor recorre todas las páginas de Holded
       const query = new URLSearchParams(qs.replace(/^\?/, ''));
-      if (req.method === 'GET' && AGGREGATED.test(path) && !query.get('cursor')) {
-        return res.json(await getAllCached(path, query));
+      const isGet = req.method === 'GET';
+      const noCursor = !query.get('cursor');
+      const myIds = new Set<string>(
+        [req.employee?.id, req.employee?.holded_user_id, req.employee?.holdedUserId].filter(Boolean).map(String)
+      );
+
+      // Proyectos: activos y completados no archivados (caché compartida 1 h).
+      if (isGet && path === '/v2/projects' && noCursor) {
+        const { data, at } = await projectsCache.get(query.get('refresh') === '1' && Date.now() - lastForced > 600_000);
+        const st = query.get('status');
+        const want = st === 'active' ? 0 : st === 'completed' ? 1 : null;
+        const items = want === null ? data : data.filter(p => Number(p.status) === want);
+        return res.json({ items, has_more: false, cursor: null, cached_at: at });
       }
+
+      // Tareas: el servidor filtra por proyecto / asignado / estado sobre el índice compartido.
+      //   include_done=1 -> añade completadas (de un proyecto: 1 llamada; globales: carga perezosa)
+      if (isGet && path === '/v2/tasks' && noCursor) {
+        const force = query.get('refresh') === '1' && Date.now() - lastForced > 600_000;
+        if (force) lastForced = Date.now();
+        const pid = query.get('project_id');
+        const mine = query.get('mine') === '1';
+        // Compatibilidad: las versiones antiguas de la extensión piden /v2/tasks sin parámetros y esperan también las completadas.
+        const legacy = !query.has('slim') && !query.has('mine') && !query.has('include_done') && !query.has('only_done') && !query.has('project_id');
+        const wantDone = legacy || query.get('include_done') === '1';
+        const onlyDone = query.get('only_done') === '1';
+        const [{ data: open, at }, { data: projects }] = await Promise.all([openTasksCache.get(force), projectsCache.get()]);
+        let pool: any[] = onlyDone ? [] : open;
+        if (wantDone || onlyDone) {
+          const done = pid ? (await doneForProject(pid).get()).data : (await doneTasksCache.get()).data;
+          pool = onlyDone ? done : [...pool, ...done];
+        }
+        const live = new Set(projects.map(p => String(p.id)));
+        const items = pool.filter(t => {
+          if (pid ? String(t.project_id) !== pid : !live.has(String(t.project_id))) return false;
+          if (mine && !(Array.isArray(t.assigned_to) && t.assigned_to.some((a: any) => myIds.has(String(a?.id ?? a))))) return false;
+          return true;
+        });
+        return res.json({ items, has_more: false, cursor: null, cached_at: at });
+      }
+
+      // Embudos CRM v2 (caché compartida 30 min)
+      if (isGet && path === '/v2/crm/funnels' && noCursor) {
+        const { data } = await funnelsCache.get();
+        return res.json({ items: data, has_more: false, cursor: null });
+      }
+
       const hasBody = !['GET', 'HEAD', 'DELETE'].includes(req.method);
-      const upstream = await fetch(`${HOLDED_BASE}${path}${qs}`, {
+      const isWrite = hasBody || req.method === 'DELETE';
+      if (isWrite && usage.today >= dailyLimit() * 1.2) {
+        return res.status(429).json({ message: 'Límite diario de llamadas a Holded alcanzado' });
+      }
+      countCall(isWrite ? 'write' : 'proxy');
+      // Los listados de ventanas de tiempo pasan tal cual (una página por llamada, máx. 100).
+      if (isGet && /^\/v2\/(project-times|crm\/deals)$/.test(path) && !(Number(query.get('limit')) > 0)) {
+        query.set('limit', '100');
+      }
+      const finalQs = isGet ? `?${query.toString()}` : qs;
+      const upstream = await fetch(`${HOLDED_BASE}${path}${finalQs === '?' ? '' : finalQs}`, {
         method: req.method,
         headers: {
           ...holdedHeaders(),
@@ -276,8 +401,43 @@ export function createGateway(): Router {
         },
         body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
       });
-      if (hasBody || req.method === 'DELETE') aggCache.clear(); // una escritura invalida los listados
       const text = await upstream.text();
+
+      // Una escritura mantiene las cachés al día sin volver a recorrer Holded.
+      if (isWrite && upstream.ok) {
+        let body: any = null;
+        try { body = JSON.parse(text); } catch { /* sin cuerpo */ }
+        if (/^\/v2\/tasks/.test(path)) {
+          const idFromPath = path.split('/')[3];
+          const place = (nt: any) => {
+            const id = String(nt.id);
+            const without = (d: any[]) => d.filter(t => String(t.id) !== id);
+            const merge = (d: any[]) => (d.some(t => String(t.id) === id) ? d.map(t => (String(t.id) === id ? { ...t, ...nt } : t)) : [nt, ...d]);
+            const closed = isClosed(nt);
+            openTasksCache.patch(d => (closed ? without(d) : merge(d)));
+            doneTasksCache.patch(d => (closed ? merge(d) : without(d)));
+            doneByProject.get(String(nt.project_id))?.patch(d => (closed ? merge(d) : without(d)));
+          };
+          if (req.method === 'DELETE' && idFromPath) {
+            for (const c of [openTasksCache, doneTasksCache, ...doneByProject.values()]) c.patch(d => d.filter(t => String(t.id) !== idFromPath));
+          } else if (body && typeof body === 'object' && body.id && body.project_id) {
+            place(slim(body));
+          } else if (req.method === 'PUT' && idFromPath && req.body && typeof req.body === 'object') {
+            // Holded no devolvió la tarea: se aplican a la caché los campos enviados (0 llamadas extra)
+            const known = [openTasksCache, doneTasksCache, ...doneByProject.values()].flatMap(c => c.peek() || []).find(t => String(t.id) === idFromPath);
+            const patch: any = {};
+            for (const k of ['name', 'priority', 'status', 'due_date', 'start_date', 'assigned_to', 'list_id']) if (k in req.body) patch[k] = req.body[k];
+            if (known) place({ ...known, ...patch });
+            else openTasksCache.expire();
+          } else {
+            openTasksCache.expire(); // alta sin cuerpo útil: se refrescará detrás, sin bloquear
+          }
+        } else if (/^\/v2\/projects\/?[\w-]*$/.test(path)) {
+          projectsCache.invalidate();
+        } else if (/^\/v2\/crm\/funnels/.test(path)) {
+          funnelsCache.invalidate();
+        }
+      }
       res
         .status(upstream.status)
         .type(upstream.headers.get('content-type') || 'application/json')
@@ -285,7 +445,7 @@ export function createGateway(): Router {
     } catch (e: any) {
       const status = e instanceof HttpError ? e.status : 502;
       console.error('[gateway] proxy error', e?.message);
-      res.status(status).json({ message: 'Error al comunicar con Holded' });
+      res.status(status).json({ message: e instanceof HttpError ? e.message : 'Error al comunicar con Holded' });
     }
   });
 

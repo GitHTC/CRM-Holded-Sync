@@ -7,8 +7,9 @@ import {
   readOptionsCache, writeOptionsCache, setQuickLogEnabled, snoozeQuickLog,
 } from '../lib/quicklog';
 
-const CACHE_TTL = 2 * 60 * 1000;
-const DONE_PROJECT = /^(completed|cancelled|canceled|closed|finished)$/i;
+const CACHE_TTL = 15 * 60 * 1000; // la lista sale de la caché del gateway: no hace falta pedirla cada pocos minutos
+// 0 = activo; 1 completado, 2/3 otros estados cerrados (API v2 los devuelve como número)
+const DONE_PROJECT = /^(completed|cancelled|canceled|closed|finished|1|2|3)$/i;
 
 const isDone = (s: any) => s === 'completed' || s === 2 || s === 'done';
 const todayIso = () => {

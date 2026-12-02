@@ -11,67 +11,6 @@ export const HOLDED_INVOICING_API_URL = `${BASE_URL}/v2`;
 
 // --- HOLDED API V2 MAPPERS ---
 
-function mapLeadToV1(lead: any): any {
-  if (!lead) return lead;
-  
-  // Map status from Enum ('open', 'won', 'lost') to numeric (0, 1, 2)
-  let statusNum = 0;
-  if (lead.status === 'won') statusNum = 1;
-  else if (lead.status === 'lost') statusNum = 2;
-  else if (typeof lead.status === 'number') statusNum = lead.status;
-
-  return {
-    ...lead,
-    funnelId: lead.funnel_id || lead.funnelId,
-    stageId: lead.stage_id || lead.stageId,
-    contactId: lead.contact_id || lead.contactId,
-    contactName: lead.contact_name || lead.contactName,
-    personId: lead.person_id || lead.personId,
-    personName: lead.person_name || lead.personName,
-    userId: lead.user_id || lead.userId,
-    dueDate: lead.due_date || lead.dueDate,
-    createdAt: lead.created_at || lead.createdAt,
-    updatedAt: lead.updated_at || lead.updatedAt,
-    customFields: lead.custom_fields || lead.customFields,
-    status: statusNum
-  };
-}
-
-function mapLeadToV2Payload(lead: any): any {
-  if (!lead) return lead;
-  const payload: any = { ...lead };
-  
-  if (lead.contactId) {
-    payload.contact_id = lead.contactId;
-    delete payload.contactId;
-  }
-  if (lead.funnelId) {
-    payload.funnel_id = lead.funnelId;
-    delete payload.funnelId;
-  }
-  if (lead.stageId) {
-    payload.stage_id = lead.stageId;
-    delete payload.stageId;
-  }
-  if (lead.dueDate) {
-    payload.due_date = lead.dueDate;
-    delete payload.dueDate;
-  }
-  if (lead.customFields) {
-    payload.custom_fields = lead.customFields;
-    delete payload.customFields;
-  }
-  
-  // Map status from number to Enum string if present
-  if (typeof lead.status === 'number') {
-    if (lead.status === 1) payload.status = 'won';
-    else if (lead.status === 2 || lead.status === -1) payload.status = 'lost';
-    else payload.status = 'open';
-  }
-  
-  return payload;
-}
-
 function mapContactToV1(contact: any): any {
   if (!contact) return contact;
   return {
@@ -262,8 +201,65 @@ const mapFunnelStage = (stage: any) => ({
 
 const mapFunnel = (funnel: any) => ({
   ...funnel,
-  stages: Array.isArray(funnel.stages) ? funnel.stages.map(mapFunnelStage) : []
+  stages: Array.isArray(funnel.stages) ? funnel.stages.map(mapFunnelStage) : [],
+  members: Array.isArray(funnel.members) ? funnel.members : [],
+  lostReasons: Array.isArray(funnel.lost_reasons) ? funnel.lost_reasons : [],
+  rottingDays: funnel.rotting_days ?? null,
+  archivedAt: funnel.archived_at ?? null
 });
+
+// CRM v2 (Oportunidades v2) -> forma interna que usa la vista ("lead"; status 0 abierta, 1 ganada, 2 perdida)
+function mapDealToLead(d: any): any {
+  if (!d) return d;
+  const status = d.status === 'won' ? 1 : d.status === 'lost' ? 2 : 0;
+  const company = d.company || null;
+  const person = d.person || null;
+  return {
+    id: d.id,
+    name: d.name,
+    funnelId: d.funnel_id,
+    stageId: d.stage_id,
+    status,
+    value: Number(d.amount) || 0,
+    currency: d.currency || 'EUR',
+    dueDate: d.expected_close_date || null,
+    contactId: (company && company.id) || (person && person.id) || null,
+    contactName: (company && company.name) || (person && person.name) || '',
+    companyId: company ? company.id : null,
+    companyName: company ? company.name : '',
+    personId: person ? person.id : null,
+    personName: person ? person.name : '',
+    userId: d.owner ? d.owner.id : null,
+    ownerName: d.owner ? d.owner.name : '',
+    tags: Array.isArray(d.tags) ? d.tags : [],
+    hot: Boolean(d.hot),
+    probability: d.probability ?? null,
+    lostReasonId: d.lost_reason_id ?? null,
+    lostNote: d.lost_note ?? null,
+    closedAt: d.closed_at ?? null,
+    createdAt: d.created_at,
+    stageEnteredAt: d.stage_entered_at,
+    isRotting: Boolean(d.is_rotting)
+  };
+}
+
+// Formulario interno -> cuerpo de la API (solo envía lo definido)
+function mapLeadToDealPayload(l: any): any {
+  const p: any = {};
+  if (l.name !== undefined) p.name = l.name;
+  if (l.funnelId !== undefined) p.funnel_id = l.funnelId;
+  if (l.stageId !== undefined) p.stage_id = l.stageId;
+  if (l.value !== undefined && l.value !== '') p.amount = String(Number(l.value) || 0);
+  if (l.currency !== undefined) p.currency = l.currency;
+  if (l.dueDate !== undefined) p.expected_close_date = l.dueDate ? new Date(l.dueDate).toISOString() : null;
+  if (l.ownerId !== undefined) p.owner_id = l.ownerId || null;
+  if (l.companyId !== undefined) p.company_id = l.companyId || null;
+  if (l.personId !== undefined) p.person_id = l.personId || null;
+  if (l.tags !== undefined) p.tags = l.tags;
+  if (l.hot !== undefined) p.hot = Boolean(l.hot);
+  if (l.probability !== undefined) p.probability = l.probability === '' || l.probability === null ? null : Number(l.probability);
+  return p;
+}
 
 // --- CORE FETCH FUNCTION ---
 
@@ -593,60 +589,97 @@ export const contactsService = {
 };
 
 export const crmService = {
+  // ---- Embudos v2 (1 llamada; el gateway los cachea 30 min) ----
   getFunnels: async (apiKey: string) => {
-    const res = await fetchHolded(`${BASE_URL}/v2/funnels`, apiKey);
+    const res = await fetchHolded(`${BASE_URL}/v2/crm/funnels`, apiKey);
     const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
     return items.map(mapFunnel);
   },
-  getLeads: async (apiKey: string) => {
-    let allItems: any[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 20; // Upper limit safeguard (up to 2000 leads)
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/leads?limit=100`;
-      if (cursor) {
-        url += `&cursor=${encodeURIComponent(cursor)}`;
-      }
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (res && res.has_more && res.cursor) {
-        cursor = res.cursor;
-        pageCount++;
-      } else {
-        hasMore = false;
-      }
-    }
-
-    return allItems.map(mapLeadToV1);
-  },
-  createLead: async (apiKey: string, lead: any) => {
-    return fetchHolded(`${BASE_URL}/v2/leads`, apiKey, {
+  getFunnel: async (apiKey: string, funnelId: string) =>
+    mapFunnel(await fetchHolded(`${BASE_URL}/v2/crm/funnels/${funnelId}`, apiKey)),
+  createFunnel: async (apiKey: string, f: { name: string; stages: any[]; memberIds?: string[] }) =>
+    fetchHolded(`${BASE_URL}/v2/crm/funnels`, apiKey, {
       method: 'POST',
-      body: JSON.stringify(mapLeadToV2Payload(lead))
-    });
+      body: JSON.stringify({
+        name: f.name,
+        stages: f.stages.map(s => ({ id: s.id || null, name: s.name, probability: Number(s.probability) || 0, description: s.description || '' })),
+        ...(f.memberIds ? { member_ids: f.memberIds } : {})
+      })
+    }),
+  updateFunnel: async (apiKey: string, funnelId: string, f: { name?: string; stages?: any[]; memberIds?: string[]; rottingDays?: number | null }) =>
+    fetchHolded(`${BASE_URL}/v2/crm/funnels/${funnelId}`, apiKey, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(f.name !== undefined ? { name: f.name } : {}),
+        ...(f.stages ? { stages: f.stages.map(s => ({ id: s.id || null, name: s.name, probability: Number(s.probability) || 0, description: s.description || '' })) } : {}),
+        ...(f.memberIds ? { member_ids: f.memberIds } : {}),
+        ...(f.rottingDays !== undefined ? { rotting_days: f.rottingDays } : {})
+      })
+    }),
+  deleteFunnel: async (apiKey: string, funnelId: string, reassignToFunnelId?: string) =>
+    fetchHolded(
+      `${BASE_URL}/v2/crm/funnels/${funnelId}${reassignToFunnelId ? `?reassign_to_funnel_id=${encodeURIComponent(reassignToFunnelId)}` : ''}`,
+      apiKey,
+      { method: 'DELETE' }
+    ),
+
+  // ---- Oportunidades v2 ----
+  // Una página = 1 llamada (máx. 100). Por defecto solo las abiertas (lo que se trabaja a diario);
+  // ganadas/perdidas se piden aparte y con tope de páginas (las más recientes primero).
+  getLeads: async (
+    apiKey: string,
+    opts: { status?: 'open' | 'won' | 'lost'; funnelId?: string; ownerId?: string; stageId?: string; search?: string; maxPages?: number } = {}
+  ) => {
+    const maxPages = opts.maxPages ?? 5;
+    const out: any[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const q = new URLSearchParams({ limit: '100' });
+      q.set('status', opts.status || 'open');
+      if (opts.funnelId) q.set('funnel_id', opts.funnelId);
+      if (opts.ownerId) q.set('owner_id', opts.ownerId);
+      if (opts.stageId) q.set('stage_id', opts.stageId);
+      if (opts.search) q.set('search', opts.search);
+      if (cursor) q.set('cursor', cursor);
+      const res: any = await fetchHolded(`${BASE_URL}/v2/crm/deals?${q}`, apiKey);
+      const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+      let added = 0;
+      for (const d of items) if (d.id && !seen.has(d.id)) { seen.add(d.id); out.push(d); added++; }
+      if (!added || !res?.has_more || !res?.cursor || res.cursor === cursor) break;
+      cursor = res.cursor;
+    }
+    return out.map(mapDealToLead);
   },
-  updateLead: async (apiKey: string, leadId: string, lead: any) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapLeadToV2Payload(lead))
-    });
-  },
-  updateLeadStage: async (apiKey: string, leadId: string, stageId: string) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}/stage`, apiKey, {
-      method: 'PUT',
+  getLead: async (apiKey: string, dealId: string) =>
+    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey)),
+  createLead: async (apiKey: string, lead: any) =>
+    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals`, apiKey, {
+      method: 'POST',
+      body: JSON.stringify(mapLeadToDealPayload(lead))
+    })),
+  updateLead: async (apiKey: string, dealId: string, lead: any) =>
+    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, {
+      method: 'PATCH',
+      body: JSON.stringify(mapLeadToDealPayload(lead))
+    })),
+  updateLeadStage: async (apiKey: string, dealId: string, stageId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/move`, apiKey, {
+      method: 'POST',
       body: JSON.stringify({ stage_id: stageId })
-    });
-  },
-  deleteLead: async (apiKey: string, leadId: string) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
+    }),
+  winLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/win`, apiKey, { method: 'POST', body: '{}' }),
+  loseLead: async (apiKey: string, dealId: string, reasonId?: string | null, note?: string | null) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/lose`, apiKey, {
+      method: 'POST',
+      body: JSON.stringify({ lost_reason_id: reasonId || null, lost_note: note || null })
+    }),
+  reopenLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/reopen`, apiKey, { method: 'POST', body: '{}' }),
+  deleteLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
+
   getActivities: async (apiKey: string, leadId: string) => {
     try {
       // API v2 uses the /events endpoint for CRM activities, which can be linked to a lead_id
@@ -717,56 +750,15 @@ export const crmService = {
 };
 
 export const projectsService = {
-  getProjects: async (apiKey: string, status?: string, cursor?: string, limit: number = 100) => {
-    if (cursor) {
-      let url = `${BASE_URL}/v2/projects?limit=${limit}`;
-      if (status && status !== 'all') {
-        url += `&status=${encodeURIComponent(status)}`;
-      }
-      url += `&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map(mapProjectToV1);
-    }
-
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/projects?limit=${limit}`;
-      if (status && status !== 'all') {
-        url += `&status=${encodeURIComponent(status)}`;
-      }
-      if (nextCursor) {
-        url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      }
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
-      }
-
-      // If no new items found or fewer items than limit, stop immediately (prevents Holded infinite cursor loop bug)
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
-    }
-
-    return allItems.map(mapProjectToV1);
+  // El gateway devuelve de una vez los proyectos ACTIVOS y COMPLETADOS no archivados
+  // (caché compartida 1 h): 1 llamada del navegador y, como mucho, 3 a Holded cada hora.
+  getProjects: async (apiKey: string, status?: string, refresh = false) => {
+    const q = new URLSearchParams();
+    if (status && status !== 'all') q.set('status', status);
+    if (refresh) q.set('refresh', '1');
+    const res = await fetchHolded(`${BASE_URL}/v2/projects${q.toString() ? `?${q}` : ''}`, apiKey);
+    const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items.map(mapProjectToV1);
   },
   getProject: async (apiKey: string, projectId: string) => {
     if (!projectId) throw new Error("projectId is required");
@@ -817,46 +809,22 @@ export const projectsService = {
       { id: "2", name: "Completado", type: 2 }
     ];
   },
-  getTasks: async (apiKey: string, cursor?: string, limit: number = 100) => {
-    if (cursor) {
-      let url = `${BASE_URL}/v2/tasks?limit=${limit}&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map(mapTaskToV1);
-    }
-
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/tasks?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
-      }
-
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
-    }
-
-    return allItems.map(mapTaskToV1);
+  // Índice de tareas compartido en el gateway (sin descripción). Filtros en servidor:
+  // mine = solo asignadas a mí; projectId; includeDone / onlyDone = completadas.
+  getTasks: async (
+    apiKey: string,
+    opts: { mine?: boolean; projectId?: string; includeDone?: boolean; onlyDone?: boolean; refresh?: boolean } = {}
+  ) => {
+    // Por defecto solo tareas ABIERTAS (lo que se usa a diario). Las completadas se piden aparte.
+    const q = new URLSearchParams({ slim: '1' });
+    if (opts.mine) q.set('mine', '1');
+    if (opts.projectId) q.set('project_id', opts.projectId);
+    if (opts.includeDone) q.set('include_done', '1');
+    if (opts.onlyDone) q.set('only_done', '1');
+    if (opts.refresh) q.set('refresh', '1');
+    const res = await fetchHolded(`${BASE_URL}/v2/tasks${q.toString() ? `?${q}` : ''}`, apiKey);
+    const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items.map(mapTaskToV1);
   },
   getTask: async (apiKey: string, taskId: string) => {
     if (!taskId) throw new Error("taskId is required");
@@ -1008,42 +976,32 @@ export const projectsService = {
       method: "DELETE"
     });
   },
-  getAllTimes: async (apiKey: string, cursor?: string, limit: number = 100) => {
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = cursor || null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = cursor ? 1 : 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/project-times?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
+  // Tiempos globales: SOLO bajo demanda (p. ej. al abrir "Horas por día"). Cada página
+  // cuenta como una llamada a Holded, por eso hay tope de páginas y rango de fechas.
+  getAllTimes: async (apiKey: string, opts: { from?: string; to?: string; employeeId?: string; maxPages?: number } = {}) => {
+    const maxPages = opts.maxPages ?? 10;
+    const out: any[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const q = new URLSearchParams({ limit: '200' });
+      if (opts.from) q.set('startDate', opts.from);
+      if (opts.to) q.set('endDate', opts.to);
+      if (opts.employeeId) q.set('employee_id', opts.employeeId);
+      if (cursor) q.set('cursor', cursor);
+      const res: any = await fetchHolded(`${BASE_URL}/v2/project-times?${q}`, apiKey);
+      const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+      let added = 0;
+      for (const t of items) {
+        if (t.id && !seen.has(t.id)) { seen.add(t.id); out.push(t); added++; }
       }
-
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
+      if (!added || !res?.has_more || !res?.cursor || res.cursor === cursor) break;
+      cursor = res.cursor;
     }
-
-    // Format the items to match the nested array shape expected by the frontend
+    // Forma anidada que espera el front
     return [
       {
-        timeTracking: allItems.map((t: any) => ({
+        timeTracking: out.map((t: any) => ({
           id: t.id,
           duration: Number(t.duration) || 0,
           taskId: t.task_id || t.taskId,
@@ -1056,5 +1014,6 @@ export const projectsService = {
         }))
       }
     ];
-  }
+  },
+  getUsage: async (apiKey: string) => fetchHolded('/api/usage', apiKey)
 };

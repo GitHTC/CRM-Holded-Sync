@@ -487,6 +487,12 @@ export function ProjectsView() {
   });
 
   // Mis tareas: asignadas a mí (el ID de usuario de Holded), de proyectos activos/completados
+  // «Mis tareas» solo de proyectos ACTIVOS (status 0): nada de completados ni archivados.
+  const activeProjectIds = useMemo(
+    () => new Set((Array.isArray(projects) ? projects : []).filter((p: any) => Number(p.status ?? 0) === 0 && !p.archived).map((p: any) => String(p.id))),
+    [projects]
+  );
+
   const myTasksList = useMemo(() => {
     const me = String(holdedUserId || '');
     const q = searchQuery.trim().toLowerCase();
@@ -496,10 +502,11 @@ export function ProjectsView() {
       .filter(t => (seen.has(t.id) ? false : (seen.add(t.id), true)));
     return pool
       .filter(t => (t.assignedTo || []).some((a: any) => String(a?.id ?? a) === me))
+      .filter(t => activeProjectIds.has(String(t.projectId)))
       .filter(t => showCompleted || !isClosedTask(t))
       .filter(t => !q || String(t.name || '').toLowerCase().includes(q))
       .sort((a, b) => rank(a) - rank(b));
-  }, [tasks, doneMine, holdedUserId, showCompleted, searchQuery]);
+  }, [tasks, doneMine, holdedUserId, showCompleted, searchQuery, activeProjectIds]);
 
   // Favorite tasks for 'favorites' mode
   const favoriteTasksList = useMemo(() => {

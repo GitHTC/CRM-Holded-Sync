@@ -353,6 +353,9 @@ export function CRMView() {
         duration: Math.max(0, Math.floor((endDateTime.getTime() - startDateTime.getTime()) / 1000)),
         desc: newActivity.notes,
         leadId: selectedLead.id,
+        userId: holdedUserId || selectedLead.userId || undefined,
+        contactId: selectedLead.contactId || undefined,
+        contactName: selectedLead.contactName || undefined,
         status: newActivity.completed ? 1 : 0
       });
       const res = await crmService.getActivities(holdedApiKey, selectedLead.id);

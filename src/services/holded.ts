@@ -680,31 +680,27 @@ export const crmService = {
   deleteLead: async (apiKey: string, dealId: string) =>
     fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
 
+  // Actividades de una oportunidad: 1 sola llamada (GET /v2/leads/{id} ya trae sus eventos).
   getActivities: async (apiKey: string, leadId: string) => {
     try {
-      // API v2 uses the /events endpoint for CRM activities, which can be linked to a lead_id
-      const res = await fetchHolded(`${BASE_URL}/v2/events?limit=100`, apiKey);
-      const allEvents = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      // Filter by leadId since /events might return all events if query param is ignored
-      const leadEvents = allEvents.filter((e: any) => e.lead_id === leadId || e.leadId === leadId);
-      
-      const getUnixSec = (val: any) => {
-        if (!val) return Math.floor(Date.now() / 1000);
-        const d = new Date(val);
+      const lead = await fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey);
+      const events = Array.isArray(lead?.events) ? lead.events : [];
+      const toSec = (v: any) => {
+        const n = Number(v);
+        if (Number.isFinite(n) && n > 0) return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
+        const d = new Date(v);
         return !isNaN(d.getTime()) ? Math.floor(d.getTime() / 1000) : Math.floor(Date.now() / 1000);
       };
-
-      const mappedEvents = leadEvents.map((e: any) => ({
-        id: e.id,
-        name: e.name || 'Actividad',
-        desc: e.description || e.desc,
-        kind: e.kind || 'evento',
-        startDate: getUnixSec(e.start_date || e.date || e.created_at),
-        status: e.status || 0
-      }));
-      
-      return mappedEvents.sort((a: any, b: any) => b.startDate - a.startDate);
+      return events
+        .map((e: any) => ({
+          id: e._id || e.id,
+          name: e.name || 'Actividad',
+          desc: e.desc || e.description || '',
+          kind: e.kind || 'evento',
+          startDate: toSec(e.date ?? e.start_date),
+          status: e.status || 0
+        }))
+        .sort((x: any, y: any) => y.startDate - x.startDate);
     } catch (e) {
       console.error("Error getting activities from v2", e);
       return [];
@@ -713,26 +709,21 @@ export const crmService = {
   createActivity: async (apiKey: string, activity: any) => {
     const leadId = activity.leadId;
     if (!leadId) throw new Error("leadId is required to create an activity");
-    
+
+    // Tipos tal y como los guarda Holded en sus propias actividades (call, email, reunion…).
     const kindMap: Record<string, string> = {
       llamada: 'call',
-      reunion: 'meeting',
+      reunion: 'reunion',
       email: 'email',
       vuelo: 'flight',
       comida: 'lunch',
       tarea: 'task',
       nota: 'note'
     };
-    
-    const holdedKind = kindMap[activity.kind] || 'meeting';
-    
-    const startIso = activity.startDate 
-      ? new Date(activity.startDate * 1000).toISOString()
-      : new Date().toISOString();
-      
-    const endIso = activity.duration && activity.startDate
-      ? new Date((activity.startDate + activity.duration) * 1000).toISOString()
-      : new Date(Date.now() + 3600000).toISOString();
+    const holdedKind = kindMap[activity.kind] || 'reunion';
+
+    const startMs = activity.startDate ? activity.startDate * 1000 : Date.now();
+    const durSec = activity.duration && activity.duration > 0 ? activity.duration : 3600;
 
     return fetchHolded(`${BASE_URL}/v2/events`, apiKey, {
       method: 'POST',
@@ -740,10 +731,14 @@ export const crmService = {
         name: activity.name || 'Actividad',
         description: activity.desc || '',
         kind: holdedKind,
-        start_date: startIso,
-        end_date: endIso,
+        start_date: new Date(startMs).toISOString(),
+        end_date: new Date(startMs + durSec * 1000).toISOString(),
         lead_id: leadId,
-        status: activity.status || 0
+        status: activity.status || 0,
+        // Sin responsable Holded la guarda pero no la muestra en la pestaña Actividades de la oportunidad.
+        ...(activity.userId ? { user_id: activity.userId } : {}),
+        ...(activity.contactId ? { contact_id: activity.contactId } : {}),
+        ...(activity.contactName ? { contact_name: activity.contactName } : {})
       })
     });
   }

@@ -680,75 +680,12 @@ export const crmService = {
   deleteLead: async (apiKey: string, dealId: string) =>
     fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
 
-  // Actividades de una oportunidad. Primero /leads/{id} (1 llamada, trae sus eventos); si falla o viene vacío,
-  // se consulta la lista de eventos filtrando por lead_id (comportamiento anterior).
-  getActivities: async (apiKey: string, leadId: string) => {
-    const toSec = (v: any) => {
-      const n = Number(v);
-      if (Number.isFinite(n) && n > 0) return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
-      const d = new Date(v);
-      return !isNaN(d.getTime()) ? Math.floor(d.getTime() / 1000) : Math.floor(Date.now() / 1000);
-    };
-    const fromLead = (e: any) => ({
-      id: e._id || e.id, name: e.name || 'Actividad', desc: e.desc || e.description || '',
-      kind: e.kind || 'evento', startDate: toSec(e.date ?? e.start_date), status: e.status || 0
-    });
-    const fromEvent = (e: any) => ({
-      id: e.id, name: e.name || 'Actividad', desc: e.description || '', kind: e.kind || 'evento',
-      startDate: toSec(e.start_date || e.created_at), status: e.status || 0
-    });
-    let found: any[] = [];
-    try {
-      const lead = await fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey);
-      found = (Array.isArray(lead?.events) ? lead.events : []).map(fromLead);
-    } catch (e) {
-      console.warn('getActivities: /leads/{id} falló, uso /events', e);
-    }
-    if (found.length === 0) {
-      try {
-        const res = await fetchHolded(`${BASE_URL}/v2/events?limit=200`, apiKey);
-        const all = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-        found = all.filter((e: any) => e.lead_id === leadId).map(fromEvent);
-      } catch (e) {
-        console.error('Error getting activities from v2', e);
-      }
-    }
-    return found.sort((x: any, y: any) => y.startDate - x.startDate);
-  },
-  createActivity: async (apiKey: string, activity: any) => {
-    const leadId = activity.leadId;
-    if (!leadId) throw new Error("leadId is required to create an activity");
-
-    // Tipos tal y como los guarda Holded en sus propias actividades (call, email, reunion…).
-    const kindMap: Record<string, string> = {
-      llamada: 'call',
-      reunion: 'reunion',
-      email: 'email',
-      vuelo: 'flight',
-      comida: 'lunch',
-      tarea: 'task',
-      nota: 'note'
-    };
-    const holdedKind = kindMap[activity.kind] || 'reunion';
-
-    const startMs = activity.startDate ? activity.startDate * 1000 : Date.now();
-    const durSec = activity.duration && activity.duration > 0 ? activity.duration : 3600;
-
-    return fetchHolded(`${BASE_URL}/v2/events`, apiKey, {
+  // Notas de la oportunidad (la API de Holded solo permite crearlas y editarlas, no listarlas).
+  createNote: async (apiKey: string, leadId: string, note: { title: string; description: string }) => {
+    if (!leadId) throw new Error("leadId is required to create a note");
+    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}/notes`, apiKey, {
       method: 'POST',
-      body: JSON.stringify({
-        name: activity.name || 'Actividad',
-        description: activity.desc || '',
-        kind: holdedKind,
-        start_date: new Date(startMs).toISOString(),
-        end_date: new Date(startMs + durSec * 1000).toISOString(),
-        lead_id: leadId,
-        status: activity.status || 0,
-        // Sin responsable Holded la guarda pero no la muestra en la pestaña Actividades de la oportunidad.
-        ...(activity.userId ? { user_id: activity.userId } : {}),
-        ...(activity.contactId ? { contact_id: activity.contactId } : {}),
-        ...(activity.contactName ? { contact_name: activity.contactName } : {})
-      })
+      body: JSON.stringify({ title: note.title, description: note.description })
     });
   }
 };

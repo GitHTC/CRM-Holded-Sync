@@ -262,18 +262,12 @@ export function CRMView() {
     saveStageOrder(stageId, leadIds);
   };
   
-  const [activities, setActivities] = useState<any[]>([]);
-  const [loadingActivities, setLoadingActivities] = useState(false);
-  const [isAddingActivity, setIsAddingActivity] = useState(false);
-  const [newActivity, setNewActivity] = useState({ 
-    title: '', 
-    type: 'llamada', 
-    date: format(new Date(), 'yyyy-MM-dd'),
-    startTime: format(new Date(), 'HH:mm'),
-    endTime: format(new Date(Date.now() + 3600000), 'HH:mm'),
-    notes: '',
-    completed: false
-  });
+  const [isAddingNote, setIsAddingNote] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [newNote, setNewNote] = useState({ title: '', description: '' });
+  // La API no permite listar notas: se muestran solo las añadidas en esta sesión para esta oportunidad.
+  const [sessionNotes, setSessionNotes] = useState<Record<string, { title: string; description: string; at: number }[]>>({});
 
   const loadData = async () => {
     if (!holdedApiKey) return;
@@ -322,56 +316,23 @@ export function CRMView() {
       .finally(() => setLoadingHistory(false));
   }, [statusFilter, selectedFunnel, holdedApiKey, historyLoaded]);
 
-  useEffect(() => {
-    if (selectedLead && holdedApiKey) {
-      const fetchActivities = async () => {
-        setLoadingActivities(true);
-        try {
-          const res = await crmService.getActivities(holdedApiKey, selectedLead.id);
-          setActivities(Array.isArray(res) ? res : []);
-        } catch (e) {
-          setActivities([]);
-        } finally {
-          setLoadingActivities(false);
-        }
-      };
-      fetchActivities();
-    }
-  }, [selectedLead, holdedApiKey]);
-
-  const handleCreateActivity = async (e: React.FormEvent) => {
+  const handleCreateNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!holdedApiKey || !selectedLead) return;
+    const title = newNote.title.trim();
+    const description = newNote.description.trim();
+    if (!title || !description) { setNoteError('Escribe un título y el texto de la nota.'); return; }
+    setSavingNote(true);
+    setNoteError(null);
     try {
-      const startDateTime = parseSafeDate(`${newActivity.date}T${newActivity.startTime}`) || new Date();
-      const endDateTime = parseSafeDate(`${newActivity.date}T${newActivity.endTime}`) || new Date(startDateTime.getTime() + 3600000);
-      
-      await crmService.createActivity(holdedApiKey, {
-        name: newActivity.title || ACTIVITY_TYPES.find(t => t.id === newActivity.type)?.name,
-        kind: newActivity.type,
-        startDate: Math.floor(startDateTime.getTime() / 1000),
-        duration: Math.max(0, Math.floor((endDateTime.getTime() - startDateTime.getTime()) / 1000)),
-        desc: newActivity.notes,
-        leadId: selectedLead.id,
-        userId: holdedUserId || selectedLead.userId || undefined,
-        contactId: selectedLead.contactId || undefined,
-        contactName: selectedLead.contactName || undefined,
-        status: newActivity.completed ? 1 : 0
-      });
-      const res = await crmService.getActivities(holdedApiKey, selectedLead.id);
-      setActivities(Array.isArray(res) ? res : []);
-      setIsAddingActivity(false);
-      setNewActivity({ 
-        title: '', 
-        type: 'llamada', 
-        date: format(new Date(), 'yyyy-MM-dd'),
-        startTime: format(new Date(), 'HH:mm'),
-        endTime: format(new Date(Date.now() + 3600000), 'HH:mm'),
-        notes: '',
-        completed: false
-      });
-    } catch(e: any) {
-      alert("Error creando actividad: " + (e?.message || String(e)));
+      await crmService.createNote(holdedApiKey, selectedLead.id, { title, description });
+      setSessionNotes(prev => ({ ...prev, [selectedLead.id]: [{ title, description, at: Date.now() }, ...(prev[selectedLead.id] || [])] }));
+      setNewNote({ title: '', description: '' });
+      setIsAddingNote(false);
+    } catch (err: any) {
+      setNoteError(err?.message || 'No se pudo guardar la nota.');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -1431,124 +1392,49 @@ export function CRMView() {
                   )}
                 </div>
 
-                {/* Actividades Section */}
+                {/* Notas */}
                 <div className="space-y-4">
                   <div className="flex justify-between items-center">
                      <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                        <List size={18} className="text-blue-500" />
-                        Actividades
+                        <StickyNote size={18} className="text-yellow-500" />
+                        Notas
                      </h3>
-                     <button onClick={() => setIsAddingActivity(true)} className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-full hover:bg-blue-100 transition-colors">
-                        <Plus size={14} /> Nueva
+                     <button onClick={() => { setIsAddingNote(true); setNoteError(null); }} className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-full hover:bg-blue-100 transition-colors">
+                        <Plus size={14} /> Nueva nota
                      </button>
                   </div>
 
-                  {isAddingActivity && (
-                    <form onSubmit={handleCreateActivity} className="bg-gray-50 border border-gray-200 rounded-2xl p-5 space-y-5 animate-in slide-in-from-top-4 duration-300">
-                      <input 
-                        type="text" required placeholder="Título de la actividad..."
-                        value={newActivity.title} onChange={e => setNewActivity({...newActivity, title: e.target.value})}
-                        className="w-full text-base font-semibold bg-transparent border-b border-gray-200 py-1 focus:border-blue-500 outline-none placeholder:text-gray-400"
+                  {isAddingNote && (
+                    <form onSubmit={handleCreateNote} className="bg-gray-50 border border-gray-200 rounded-2xl p-5 space-y-4">
+                      <input
+                        type="text" required placeholder="Título de la nota..."
+                        value={newNote.title} onChange={e => setNewNote({ ...newNote, title: e.target.value })}
+                        className="w-full bg-transparent border-b border-gray-200 pb-2 text-sm font-semibold focus:outline-none focus:border-blue-500"
                       />
-                      
-                      <div className="flex flex-wrap gap-2.5">
-                        {ACTIVITY_TYPES.map((type) => (
-                          <button
-                            key={type.id} type="button"
-                            onClick={() => setNewActivity({...newActivity, type: type.id})}
-                            className={cn(
-                              "flex flex-col items-center justify-center w-[68px] h-[68px] rounded-2xl transition-all border shadow-sm",
-                              newActivity.type === type.id 
-                                ? "bg-blue-600 text-white border-blue-600 scale-105" 
-                                : "bg-white text-gray-400 border-gray-100 hover:bg-gray-50"
-                            )}
-                          >
-                            <type.icon size={20} className={newActivity.type === type.id ? 'text-white' : 'text-gray-400'} />
-                            <span className="text-[9px] mt-1.5 font-bold uppercase tracking-tighter">{type.name}</span>
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3">
-                        <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-3">
-                           <Calendar size={18} className="text-gray-400" />
-                           <input type="date" value={newActivity.date} onChange={e => setNewActivity({...newActivity, date: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                           <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-2">
-                             <Clock size={16} className="text-gray-400" />
-                             <span className="text-[10px] text-gray-400 font-bold uppercase">De</span>
-                             <input type="time" value={newActivity.startTime} onChange={e => setNewActivity({...newActivity, startTime: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                           </div>
-                           <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-2">
-                             <Clock size={16} className="text-gray-400" />
-                             <span className="text-[10px] text-gray-400 font-bold uppercase">A</span>
-                             <input type="time" value={newActivity.endTime} onChange={e => setNewActivity({...newActivity, endTime: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                           </div>
-                        </div>
-                      </div>
-
-                      <textarea 
-                        placeholder="Añadir notas internas..."
-                        value={newActivity.notes} onChange={e => setNewActivity({...newActivity, notes: e.target.value})}
-                        className="w-full text-sm bg-white border border-gray-100 rounded-xl p-4 min-h-[100px] outline-none focus:border-blue-500 transition-all resize-none shadow-inner"
+                      <textarea
+                        required rows={5} placeholder="Escribe la nota..."
+                        value={newNote.description} onChange={e => setNewNote({ ...newNote, description: e.target.value })}
+                        className="w-full bg-white border border-gray-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                       />
-
-                      <div className="flex items-center gap-3 bg-white p-3 rounded-xl border border-gray-100">
-                        <input type="checkbox" id="comp" checked={newActivity.completed} onChange={e => setNewActivity({...newActivity, completed: e.target.checked})} className="w-5 h-5 rounded-lg border-gray-200 text-blue-600 focus:ring-blue-500" />
-                        <label htmlFor="comp" className="text-sm font-bold text-gray-600">Marcar como completada</label>
-                      </div>
-
+                      {noteError && <p className="text-xs text-red-600">{noteError}</p>}
                       <div className="flex gap-3">
-                        <button type="submit" className="flex-1 bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-xl hover:bg-blue-700 transition-all">Crear Actividad</button>
-                        <button type="button" onClick={() => setIsAddingActivity(false)} className="px-6 bg-white border border-gray-200 text-gray-500 py-3.5 rounded-xl font-bold text-sm hover:bg-gray-50">Cancelar</button>
+                        <button type="submit" disabled={savingNote} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50">{savingNote ? 'Guardando…' : 'Guardar nota'}</button>
+                        <button type="button" onClick={() => setIsAddingNote(false)} className="px-6 bg-white border border-gray-200 text-gray-500 py-3 rounded-xl font-bold text-sm hover:bg-gray-50">Cancelar</button>
                       </div>
                     </form>
                   )}
 
                   <div className="space-y-3">
-                    {loadingActivities ? (
-                      <div className="text-center py-8 text-gray-400 text-xs animate-pulse">Sincronizando historial...</div>
-                    ) : activities.length > 0 ? (
-                      activities.map((act: any) => {
-                        const mapHoldedKindToLocal = (kind: string) => {
-                          const map: Record<string, string> = { call: 'llamada', meeting: 'reunion', email: 'email', flight: 'vuelo', lunch: 'comida', task: 'tarea', note: 'nota', dinner: 'comida' };
-                          return map[kind] || kind;
-                        };
-                        const typeInfo = ACTIVITY_TYPES.find(t => t.id === mapHoldedKindToLocal(act.kind || act.type)) || ACTIVITY_TYPES[0];
-                        const actName = act.name || act.title || 'Actividad sin título';
-                        const actNotes = act.desc || act.notes;
-                        const actDate = act.startDate || act.date;
-                        const isCompleted = act.status === 1 || act.completed;
-
-                        return (
-                          <div key={act.id} className="p-4 bg-white border border-gray-50 rounded-2xl flex gap-4 hover:shadow-lg transition-all group">
-                             <div className={cn("w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-sm transition-transform group-hover:scale-110", typeInfo.color)}>
-                               <typeInfo.icon size={20} className="text-white" />
-                             </div>
-                             <div className="flex-1 min-w-0">
-                               <div className="flex justify-between items-start">
-                                 <h4 className="text-sm font-bold text-gray-800 truncate">{actName}</h4>
-                                 {isCompleted && <div className="bg-green-100 p-1 rounded-full"><Check size={12} className="text-green-600" /></div>}
-                               </div>
-                               <p className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wider">
-                                 {typeInfo.name} {actDate ? `• ${formatSafeDate(actDate, 'd MMM yyyy, HH:mm', { locale: es })}` : ''}
-                               </p>
-                               {actNotes && (
-                                 <p className="text-xs text-gray-500 mt-2 line-clamp-3 leading-relaxed border-l-2 border-gray-100 pl-3 italic">
-                                   {actNotes}
-                                 </p>
-                               )}
-                             </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="text-center py-12 bg-gray-50/50 rounded-3xl border border-dashed border-gray-200">
-                        <FileText size={40} className="mx-auto text-gray-200 mb-3" />
-                        <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Sin actividad reciente</p>
+                    {(sessionNotes[selectedLead.id] || []).map((n, i) => (
+                      <div key={n.at + '-' + i} className="p-4 bg-white border border-gray-100 rounded-2xl">
+                        <div className="flex justify-between items-start gap-2">
+                          <h4 className="text-sm font-bold text-gray-800">{n.title}</h4>
+                          <span className="text-[10px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded-full shrink-0">Guardada en Holded</span>
+                        </div>
+                        <p className="text-xs text-gray-600 mt-1 whitespace-pre-wrap">{n.description}</p>
                       </div>
-                    )}
+                    ))}
+                    <p className="text-[11px] text-gray-400 text-center">Las notas se guardan en la oportunidad de Holded (pestaña Notas). Aquí solo se muestran las que añades en esta sesión.</p>
                   </div>
                 </div>
              </div>

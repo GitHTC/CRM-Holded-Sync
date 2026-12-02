@@ -680,31 +680,40 @@ export const crmService = {
   deleteLead: async (apiKey: string, dealId: string) =>
     fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
 
-  // Actividades de una oportunidad: 1 sola llamada (GET /v2/leads/{id} ya trae sus eventos).
+  // Actividades de una oportunidad. Primero /leads/{id} (1 llamada, trae sus eventos); si falla o viene vacío,
+  // se consulta la lista de eventos filtrando por lead_id (comportamiento anterior).
   getActivities: async (apiKey: string, leadId: string) => {
+    const toSec = (v: any) => {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
+      const d = new Date(v);
+      return !isNaN(d.getTime()) ? Math.floor(d.getTime() / 1000) : Math.floor(Date.now() / 1000);
+    };
+    const fromLead = (e: any) => ({
+      id: e._id || e.id, name: e.name || 'Actividad', desc: e.desc || e.description || '',
+      kind: e.kind || 'evento', startDate: toSec(e.date ?? e.start_date), status: e.status || 0
+    });
+    const fromEvent = (e: any) => ({
+      id: e.id, name: e.name || 'Actividad', desc: e.description || '', kind: e.kind || 'evento',
+      startDate: toSec(e.start_date || e.created_at), status: e.status || 0
+    });
+    let found: any[] = [];
     try {
       const lead = await fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey);
-      const events = Array.isArray(lead?.events) ? lead.events : [];
-      const toSec = (v: any) => {
-        const n = Number(v);
-        if (Number.isFinite(n) && n > 0) return n > 1e11 ? Math.floor(n / 1000) : Math.floor(n);
-        const d = new Date(v);
-        return !isNaN(d.getTime()) ? Math.floor(d.getTime() / 1000) : Math.floor(Date.now() / 1000);
-      };
-      return events
-        .map((e: any) => ({
-          id: e._id || e.id,
-          name: e.name || 'Actividad',
-          desc: e.desc || e.description || '',
-          kind: e.kind || 'evento',
-          startDate: toSec(e.date ?? e.start_date),
-          status: e.status || 0
-        }))
-        .sort((x: any, y: any) => y.startDate - x.startDate);
+      found = (Array.isArray(lead?.events) ? lead.events : []).map(fromLead);
     } catch (e) {
-      console.error("Error getting activities from v2", e);
-      return [];
+      console.warn('getActivities: /leads/{id} falló, uso /events', e);
     }
+    if (found.length === 0) {
+      try {
+        const res = await fetchHolded(`${BASE_URL}/v2/events?limit=200`, apiKey);
+        const all = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+        found = all.filter((e: any) => e.lead_id === leadId).map(fromEvent);
+      } catch (e) {
+        console.error('Error getting activities from v2', e);
+      }
+    }
+    return found.sort((x: any, y: any) => y.startDate - x.startDate);
   },
   createActivity: async (apiKey: string, activity: any) => {
     const leadId = activity.leadId;

@@ -609,6 +609,34 @@ export function CRMView() {
 
   if (loading && leads.length === 0) return <Spinner />;
 
+  if (error && funnels.length === 0) {
+    return (
+      <div className="p-6 h-full flex items-center justify-center bg-gray-50/50">
+        <div className="max-w-sm bg-white border border-amber-200 rounded-xl p-4 text-sm space-y-3 shadow-sm">
+          <p className="font-bold text-amber-800">No se pudo cargar el CRM</p>
+          <p className="text-xs text-amber-700 break-words">{error}</p>
+          <button onClick={() => loadData()} className="w-full bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Reintentar</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!loading && funnels.length === 0) {
+    return (
+      <div className="p-6 h-full flex items-center justify-center bg-gray-50/50">
+        <div className="max-w-sm bg-white border border-gray-200 rounded-xl p-4 text-sm space-y-3 shadow-sm text-center">
+          <p className="font-bold text-gray-800">No hay embudos disponibles</p>
+          <p className="text-xs text-gray-500">Holded no ha devuelto ningún embudo para tu cuenta. Puedes crear uno nuevo o reintentar.</p>
+          <div className="flex gap-2">
+            <button onClick={() => setIsFunnelManagerOpen(true)} className="flex-1 bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Crear embudo</button>
+            <button onClick={() => loadData()} className="flex-1 border border-gray-200 rounded-lg py-2 text-sm font-bold text-gray-600">Reintentar</button>
+          </div>
+        </div>
+        <FunnelManagerModal isOpen={isFunnelManagerOpen} onClose={() => setIsFunnelManagerOpen(false)} funnels={funnels} onChanged={async (id) => { await loadData(); if (id) setSelectedFunnel(id); }} />
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 pb-1 space-y-3 h-full flex flex-col bg-gray-50/50">
       <div className="flex justify-between items-center bg-white p-3 rounded-lg border border-gray-200 shadow-sm relative z-10 gap-2 flex-wrap">

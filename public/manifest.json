@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Segurnube · Holded CRM y Proyectos",
   "description": "Gestiona oportunidades, tareas y registro de tiempos de Holded sin salir de Google Workspace.",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "action": {
     "default_title": "Holded Sync",
     "default_icon": {

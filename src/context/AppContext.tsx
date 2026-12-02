@@ -95,6 +95,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!res?.ok) {
       let msg = res?.error || '';
       try { msg = JSON.parse(res.text).message || msg; } catch { /* noop */ }
+      if (/did not approve|cancel|closed|denied/i.test(msg)) msg = 'Has cancelado el inicio de sesión.';
       throw new Error(msg || `No se pudo iniciar sesión (${res?.status ?? 'sin respuesta'})`);
     }
     const data = JSON.parse(res.text) as UserProfile;

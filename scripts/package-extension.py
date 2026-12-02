@@ -27,7 +27,9 @@ def package_extension():
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     dist_dir = os.path.join(root_dir, 'dist')
     ext_dir = os.path.join(root_dir, 'extension')
-    zip_path = os.path.join(root_dir, 'segurnube-holded-sync-v3.0.0.zip')
+    import json
+    version = json.load(open(os.path.join(root_dir, 'public', 'manifest.json'), encoding='utf-8'))['version']
+    zip_path = os.path.join(root_dir, f'segurnube-holded-sync-v{version}.zip')
 
     if not os.path.exists(dist_dir):
         print("dist directory does not exist. Run build first.")

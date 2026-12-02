@@ -116,14 +116,19 @@ export function SettingsView() {
                 {loading ? (
                   <><RefreshCw size={18} className="animate-spin" /> Verificando…</>
                 ) : (
-                  <><LogIn size={18} /> Iniciar sesión con Google</>
+                  <><LogIn size={18} /> {errorMsg ? 'Probar con otra cuenta' : 'Iniciar sesión con Google'}</>
                 )}
               </button>
 
               {errorMsg && (
                 <div className="mt-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2">
                   <AlertTriangle size={16} className="shrink-0 text-amber-600 mt-0.5" />
-                  <p className="leading-relaxed">{errorMsg}</p>
+                  <div className="leading-relaxed">
+                    <p>{errorMsg}</p>
+                    <p className="mt-1 text-amber-800/80">
+                      Elige tu cuenta corporativa de Google Workspace, la misma que usas en Holded.
+                    </p>
+                  </div>
                 </div>
               )}
 

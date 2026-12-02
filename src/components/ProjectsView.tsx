@@ -972,13 +972,6 @@ export function ProjectsView() {
                 return (
                   <div key={task.id} className="grid grid-cols-[1fr_auto] sm:grid-cols-[1fr_150px_90px_44px] gap-x-3 gap-y-1 px-4 py-3 items-center hover:bg-gray-50/60">
                     <div className="flex items-center gap-2 min-w-0">
-                      <button
-                        onClick={() => handleCompleteTaskQuick(task)}
-                        className={`w-4.5 h-4.5 shrink-0 rounded-md flex items-center justify-center border transition-colors ${done ? 'bg-green-500 border-green-600 text-white' : 'border-gray-300 hover:border-blue-500 text-transparent'}`}
-                        title={done ? 'Marcar como pendiente' : 'Marcar como completada'}
-                      >
-                        <Check size={12} strokeWidth={3} />
-                      </button>
                       <button onClick={() => setEditTaskData(task)} className={`text-left text-sm font-semibold truncate hover:text-blue-600 ${done ? 'line-through text-gray-400' : 'text-gray-800'}`} title={stripHtml(task.name || '')}>
                         {stripHtml(task.name || '')}
                       </button>

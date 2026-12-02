@@ -262,13 +262,6 @@ export function CRMView() {
     saveStageOrder(stageId, leadIds);
   };
   
-  const [isAddingNote, setIsAddingNote] = useState(false);
-  const [savingNote, setSavingNote] = useState(false);
-  const [noteError, setNoteError] = useState<string | null>(null);
-  const [newNote, setNewNote] = useState({ title: '', description: '' });
-  // La API no permite listar notas: se muestran solo las añadidas en esta sesión para esta oportunidad.
-  const [sessionNotes, setSessionNotes] = useState<Record<string, { title: string; description: string; at: number }[]>>({});
-
   const loadData = async () => {
     if (!holdedApiKey) return;
     try {
@@ -316,25 +309,6 @@ export function CRMView() {
       .finally(() => setLoadingHistory(false));
   }, [statusFilter, selectedFunnel, holdedApiKey, historyLoaded]);
 
-  const handleCreateNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!holdedApiKey || !selectedLead) return;
-    const title = newNote.title.trim();
-    const description = newNote.description.trim();
-    if (!title || !description) { setNoteError('Escribe un título y el texto de la nota.'); return; }
-    setSavingNote(true);
-    setNoteError(null);
-    try {
-      await crmService.createNote(holdedApiKey, selectedLead.id, { title, description });
-      setSessionNotes(prev => ({ ...prev, [selectedLead.id]: [{ title, description, at: Date.now() }, ...(prev[selectedLead.id] || [])] }));
-      setNewNote({ title: '', description: '' });
-      setIsAddingNote(false);
-    } catch (err: any) {
-      setNoteError(err?.message || 'No se pudo guardar la nota.');
-    } finally {
-      setSavingNote(false);
-    }
-  };
 
   const handleDeleteActivity = async (activityId: string) => {
      if (!holdedApiKey || !selectedLead) return;
@@ -1390,52 +1364,6 @@ export function CRMView() {
                       </div>
                     </div>
                   )}
-                </div>
-
-                {/* Notas */}
-                <div className="space-y-4">
-                  <div className="flex justify-between items-center">
-                     <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                        <StickyNote size={18} className="text-yellow-500" />
-                        Notas
-                     </h3>
-                     <button onClick={() => { setIsAddingNote(true); setNoteError(null); }} className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-full hover:bg-blue-100 transition-colors">
-                        <Plus size={14} /> Nueva nota
-                     </button>
-                  </div>
-
-                  {isAddingNote && (
-                    <form onSubmit={handleCreateNote} className="bg-gray-50 border border-gray-200 rounded-2xl p-5 space-y-4">
-                      <input
-                        type="text" required placeholder="Título de la nota..."
-                        value={newNote.title} onChange={e => setNewNote({ ...newNote, title: e.target.value })}
-                        className="w-full bg-transparent border-b border-gray-200 pb-2 text-sm font-semibold focus:outline-none focus:border-blue-500"
-                      />
-                      <textarea
-                        required rows={5} placeholder="Escribe la nota..."
-                        value={newNote.description} onChange={e => setNewNote({ ...newNote, description: e.target.value })}
-                        className="w-full bg-white border border-gray-200 rounded-xl p-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                      />
-                      {noteError && <p className="text-xs text-red-600">{noteError}</p>}
-                      <div className="flex gap-3">
-                        <button type="submit" disabled={savingNote} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold text-sm hover:bg-blue-700 disabled:opacity-50">{savingNote ? 'Guardando…' : 'Guardar nota'}</button>
-                        <button type="button" onClick={() => setIsAddingNote(false)} className="px-6 bg-white border border-gray-200 text-gray-500 py-3 rounded-xl font-bold text-sm hover:bg-gray-50">Cancelar</button>
-                      </div>
-                    </form>
-                  )}
-
-                  <div className="space-y-3">
-                    {(sessionNotes[selectedLead.id] || []).map((n, i) => (
-                      <div key={n.at + '-' + i} className="p-4 bg-white border border-gray-100 rounded-2xl">
-                        <div className="flex justify-between items-start gap-2">
-                          <h4 className="text-sm font-bold text-gray-800">{n.title}</h4>
-                          <span className="text-[10px] font-bold text-green-600 bg-green-50 px-2 py-0.5 rounded-full shrink-0">Guardada en Holded</span>
-                        </div>
-                        <p className="text-xs text-gray-600 mt-1 whitespace-pre-wrap">{n.description}</p>
-                      </div>
-                    ))}
-                    <p className="text-[11px] text-gray-400 text-center">Las notas se guardan en la oportunidad de Holded (pestaña Notas). Aquí solo se muestran las que añades en esta sesión.</p>
-                  </div>
                 </div>
              </div>
           </div>

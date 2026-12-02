@@ -678,16 +678,7 @@ export const crmService = {
   reopenLead: async (apiKey: string, dealId: string) =>
     fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/reopen`, apiKey, { method: 'POST', body: '{}' }),
   deleteLead: async (apiKey: string, dealId: string) =>
-    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
-
-  // Notas de la oportunidad (la API de Holded solo permite crearlas y editarlas, no listarlas).
-  createNote: async (apiKey: string, leadId: string, note: { title: string; description: string }) => {
-    if (!leadId) throw new Error("leadId is required to create a note");
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}/notes`, apiKey, {
-      method: 'POST',
-      body: JSON.stringify({ title: note.title, description: note.description })
-    });
-  }
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' })
 };
 
 export const projectsService = {

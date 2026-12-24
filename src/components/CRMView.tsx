@@ -1,39 +1,59 @@
 import React, { useState, useEffect } from 'react';
 import { crmService, contactsService } from '../services/holded';
+import { projectsService } from '../services/projects';
+import { DealActivityPanel, type Person } from './DealActivity';
 import { useAppContext } from '../context/AppContext';
 import { Spinner } from './Spinner';
 import { ContactsDirectoryModal } from './ContactsDirectoryModal';
+import { FunnelManagerModal } from './FunnelManagerModal';
+import { EmailOpportunitiesCard } from './EmailOpportunitiesCard';
+import { cleanSubject, externalPeople, useOpenEmail } from '../lib/openEmail';
+import { useEmailOpportunities } from '../lib/emailOpportunities';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { formatSafeDate, parseSafeDate } from '../lib/dateUtils';
-import { LayoutGrid, List, Plus, Trash2, Edit2, ChevronDown, ChevronUp, Check, X, Search, User as UserIcon, Phone, Users, Mail, Plane, Utensils, FileText, StickyNote, Clock, Calendar, TrendingUp, Target, RefreshCw, Globe, MapPin, Briefcase } from 'lucide-react';
+import { LayoutGrid, List, Plus, Trash2, Edit2, ChevronDown, ChevronUp, Check, X, Search, User as UserIcon, Users, TrendingUp, Target, RefreshCw, Briefcase } from 'lucide-react';
 import { cn } from '../lib/utils';
 
-const ACTIVITY_TYPES = [
-  { id: 'llamada', name: 'Llamada', icon: Phone, color: 'bg-blue-500' },
-  { id: 'reunion', name: 'Reunión', icon: Users, color: 'bg-indigo-500' },
-  { id: 'email', name: 'Email sent', icon: Mail, color: 'bg-slate-700' },
-  { id: 'vuelo', name: 'Vuelo', icon: Plane, color: 'bg-sky-400' },
-  { id: 'comida', name: 'Comida', icon: Utensils, color: 'bg-orange-400' },
-  { id: 'tarea', name: 'Tarea', icon: Check, color: 'bg-green-500' },
-  { id: 'nota', name: 'Nota', icon: StickyNote, color: 'bg-yellow-500' },
-];
+const EMPTY_CONTACT = {
+  name: '',
+  trade_name: '',
+  email: '',
+  phone: '',
+  mobile: '',
+  code: '',
+  vat_number: '',
+  website: '',
+  isperson: true,
+  type: 'client',
+  address: '',
+  city: '',
+  postal_code: '',
+  province: ''
+};
 
 export function CRMView() {
-  const { holdedApiKey } = useAppContext();
+  const { holdedApiKey, holdedUserId, profile } = useAppContext();
   const [funnels, setFunnels] = useState<any[]>([]);
   const [leads, setLeads] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
+  const [accountUsers, setAccountUsers] = useState<Person[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'kanban' | 'list'>('kanban');
   const [selectedFunnel, setSelectedFunnel] = useState<string>('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'won' | 'lost'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'won' | 'lost'>('open');
+  // Ganadas/perdidas NO se cargan al entrar (cada página es una llamada a Holded): se piden por embudo al elegir el filtro.
+  const [historyLoaded, setHistoryLoaded] = useState<Record<string, boolean>>({});
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [loseTarget, setLoseTarget] = useState<any | null>(null);
+  const [loseForm, setLoseForm] = useState({ reasonId: '', note: '' });
+  const [isFunnelManagerOpen, setIsFunnelManagerOpen] = useState(false);
   const [leadSearch, setLeadSearch] = useState('');
 
   const [isCreating, setIsCreating] = useState(false);
-  const [newLead, setNewLead] = useState({ name: '', value: '', contactId: '', contactName: '' });
+  const [newLead, setNewLead] = useState({ name: '', value: '', contactId: '', contactName: '', contactIsPerson: false, dueDate: '', ownerId: '' });
   const [contactSearch, setContactSearch] = useState('');
   const [showContactDropdown, setShowContactDropdown] = useState(false);
   const [searchedContacts, setSearchedContacts] = useState<any[]>([]);
@@ -41,33 +61,35 @@ export function CRMView() {
   const [isContactsDirectoryOpen, setIsContactsDirectoryOpen] = useState(false);
 
   const [isCreatingContact, setIsCreatingContact] = useState(false);
-  const [newContact, setNewContact] = useState({ 
-    name: '', 
-    trade_name: '',
-    email: '', 
-    phone: '', 
-    mobile: '',
-    code: '', 
-    vat_number: '',
-    website: '',
-    isperson: true,
-    type: 'client',
-    address: '',
-    city: '',
-    postal_code: '',
-    province: ''
-  });
+  const [newContact, setNewContact] = useState(EMPTY_CONTACT);
 
   const [selectedLead, setSelectedLead] = useState<any>(null);
   const [isEditingLead, setIsEditingLead] = useState(false);
-  const [editLeadData, setEditLeadData] = useState({ name: '', value: 0 });
+  const [editLeadData, setEditLeadData] = useState<any>({ name: '', value: 0, dueDate: '', ownerId: '', probability: '', hot: false, tags: '' });
   const [statusUpdating, setStatusUpdating] = useState<number | null>(null);
+
+  const [isSavingLead, setIsSavingLead] = useState(false);
+
+  // Correo abierto en Gmail: contacto elegido (por defecto, el remitente externo más reciente)
+  const openEmail = useOpenEmail();
+  const emailPeople = externalPeople(openEmail, profile?.email || '');
+  const [pickedPerson, setPickedPerson] = useState<{ threadId: string; email: string } | null>(null);
+  const emailPerson = (pickedPerson?.threadId === openEmail?.threadId && emailPeople.find(p => p.email === pickedPerson?.email)) || emailPeople[0] || null;
+  const emailOpportunities = useEmailOpportunities(holdedApiKey, emailPerson?.email ?? null);
+
+  // Cambios sobre oportunidades existentes: a la lista del embudo y a la del correo abierto
+  const updateLeads = (fn: (list: any[]) => any[]) => {
+    setLeads(fn);
+    emailOpportunities.update(d => ({ ...d, deals: fn(d.deals) }));
+  };
 
   const [stagesOrder, setStagesOrder] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     if (!holdedApiKey) return;
     const query = contactSearch.trim();
+    // Contacto ya elegido: no hace falta gastar llamadas en buscarlo otra vez
+    if (query && newLead.contactId && contactSearch === newLead.contactName) return;
 
     const timer = setTimeout(async () => {
       setIsSearchingContacts(true);
@@ -231,7 +253,7 @@ export function CRMView() {
     if (isChangingStage) {
       try {
         await crmService.updateLeadStage(holdedApiKey, draggedLeadId, stageId);
-        setLeads(prev => prev.map(l => l.id === draggedLeadId ? { ...l, stageId } : l));
+        updateLeads(prev => prev.map(l => l.id === draggedLeadId ? { ...l, stageId } : l));
         if (selectedLead?.id === draggedLeadId) {
           setSelectedLead(prev => ({ ...prev, stageId }));
         }
@@ -255,33 +277,19 @@ export function CRMView() {
     saveStageOrder(stageId, leadIds);
   };
   
-  const [activities, setActivities] = useState<any[]>([]);
-  const [loadingActivities, setLoadingActivities] = useState(false);
-  const [isAddingActivity, setIsAddingActivity] = useState(false);
-  const [newActivity, setNewActivity] = useState({ 
-    title: '', 
-    type: 'llamada', 
-    date: format(new Date(), 'yyyy-MM-dd'),
-    startTime: format(new Date(), 'HH:mm'),
-    endTime: format(new Date(Date.now() + 3600000), 'HH:mm'),
-    notes: '',
-    completed: false
-  });
-
   const loadData = async () => {
     if (!holdedApiKey) return;
     try {
       setLoading(true);
       setError(null);
-      const [funnelsData, leadsData, contactsData] = await Promise.all([
+      const [funnelsData, leadsData] = await Promise.all([
         crmService.getFunnels(holdedApiKey),
-        crmService.getLeads(holdedApiKey),
-        contactsService.getContacts(holdedApiKey)
+        crmService.getLeads(holdedApiKey, { status: 'open' })
       ]);
       const funnelsArray = Array.isArray(funnelsData) ? funnelsData : [];
       setFunnels(funnelsArray);
       setLeads(Array.isArray(leadsData) ? leadsData : []);
-      setContacts(Array.isArray(contactsData) ? contactsData : []);
+      setHistoryLoaded({});
       if (funnelsArray.length > 0 && !selectedFunnel) {
         setSelectedFunnel(funnelsArray[0].id);
       }
@@ -294,72 +302,37 @@ export function CRMView() {
 
   useEffect(() => {
     loadData();
+    // Los embudos no incluyen entre sus miembros al propietario ni a los administradores: se completa con
+    // las personas de la cuenta. Si la clave no tiene acceso a Proyectos, quedan solo los miembros.
+    if (holdedApiKey) projectsService.getUsers(holdedApiKey).then(setAccountUsers).catch(() => {});
   }, [holdedApiKey]);
 
+  // Ganadas / perdidas del embudo elegido: 1-3 llamadas, solo la primera vez que se piden
   useEffect(() => {
-    if (selectedLead && holdedApiKey) {
-      const fetchActivities = async () => {
-        setLoadingActivities(true);
-        try {
-          const res = await crmService.getActivities(holdedApiKey, selectedLead.id);
-          setActivities(Array.isArray(res) ? res : []);
-        } catch (e) {
-          setActivities([]);
-        } finally {
-          setLoadingActivities(false);
-        }
-      };
-      fetchActivities();
-    }
-  }, [selectedLead, holdedApiKey]);
+    if (!holdedApiKey || !selectedFunnel || statusFilter === 'open') return;
+    const need = (statusFilter === 'all' ? ['won', 'lost'] : [statusFilter]) as ('won' | 'lost')[];
+    const missing = need.filter(st => !historyLoaded[`${selectedFunnel}:${st}`]);
+    if (missing.length === 0) return;
+    setLoadingHistory(true);
+    Promise.all(missing.map(st => crmService.getLeads(holdedApiKey, { status: st, funnelId: selectedFunnel, maxPages: 3 })))
+      .then(results => {
+        const incoming = results.flat();
+        setLeads(prev => {
+          const ids = new Set(prev.map(l => l.id));
+          return [...prev, ...incoming.filter(l => !ids.has(l.id))];
+        });
+        setHistoryLoaded(prev => ({ ...prev, ...Object.fromEntries(missing.map(st => [`${selectedFunnel}:${st}`, true])) }));
+      })
+      .catch(() => alert('No se pudieron cargar las oportunidades ganadas/perdidas'))
+      .finally(() => setLoadingHistory(false));
+  }, [statusFilter, selectedFunnel, holdedApiKey, historyLoaded]);
 
-  const handleCreateActivity = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!holdedApiKey || !selectedLead) return;
-    try {
-      const startDateTime = parseSafeDate(`${newActivity.date}T${newActivity.startTime}`) || new Date();
-      const endDateTime = parseSafeDate(`${newActivity.date}T${newActivity.endTime}`) || new Date(startDateTime.getTime() + 3600000);
-      
-      await crmService.createActivity(holdedApiKey, {
-        name: newActivity.title || ACTIVITY_TYPES.find(t => t.id === newActivity.type)?.name,
-        kind: newActivity.type,
-        startDate: Math.floor(startDateTime.getTime() / 1000),
-        duration: Math.max(0, Math.floor((endDateTime.getTime() - startDateTime.getTime()) / 1000)),
-        desc: newActivity.notes,
-        leadId: selectedLead.id,
-        status: newActivity.completed ? 1 : 0
-      });
-      const res = await crmService.getActivities(holdedApiKey, selectedLead.id);
-      setActivities(Array.isArray(res) ? res : []);
-      setIsAddingActivity(false);
-      setNewActivity({ 
-        title: '', 
-        type: 'llamada', 
-        date: format(new Date(), 'yyyy-MM-dd'),
-        startTime: format(new Date(), 'HH:mm'),
-        endTime: format(new Date(Date.now() + 3600000), 'HH:mm'),
-        notes: '',
-        completed: false
-      });
-    } catch(e: any) {
-      alert("Error creando actividad: " + (e?.message || String(e)));
-    }
-  };
-
-  const handleDeleteActivity = async (activityId: string) => {
-     if (!holdedApiKey || !selectedLead) return;
-     try {
-       // Note: holdedService needs deleteActivity, but we can call it directly if available or use generic
-       // For now, let's just alert that it's a future enhancement if not in service
-       alert("Función de eliminar actividad se integrará próximamente");
-     } catch(e) {}
-  };
 
   const handleUpdateStage = async (leadId: string, stageId: string) => {
     if (!holdedApiKey) return;
     try {
       await crmService.updateLeadStage(holdedApiKey, leadId, stageId);
-      setLeads(prev => prev.map(l => l.id === leadId ? { ...l, stageId } : l));
+      updateLeads(prev => prev.map(l => l.id === leadId ? { ...l, stageId } : l));
       if (selectedLead?.id === leadId) setSelectedLead(prev => ({...prev, stageId}));
     } catch(e) {
       alert("Error actualizando etapa");
@@ -370,7 +343,7 @@ export function CRMView() {
     if (!holdedApiKey || !window.confirm('¿Seguro que deseas eliminar esta oportunidad?')) return;
     try {
       await crmService.deleteLead(holdedApiKey, leadId);
-      setLeads(prev => prev.filter(l => l.id !== leadId));
+      updateLeads(prev => prev.filter(l => l.id !== leadId));
       if (selectedLead?.id === leadId) setSelectedLead(null);
     } catch(e) {
       alert("Error eliminando lead");
@@ -380,24 +353,74 @@ export function CRMView() {
   const handleSaveLeadEdit = async () => {
     if (!holdedApiKey || !selectedLead) return;
     try {
-      await crmService.updateLead(holdedApiKey, selectedLead.id, editLeadData);
-      setLeads(prev => prev.map(l => l.id === selectedLead.id ? { ...l, ...editLeadData } : l));
-      setSelectedLead({ ...selectedLead, ...editLeadData });
+      const d = editLeadData;
+      const payload: any = {
+        name: d.name,
+        value: d.value,
+        dueDate: d.dueDate || null,
+        ownerId: d.ownerId || null,
+        probability: d.probability === '' ? null : Number(d.probability),
+        hot: Boolean(d.hot),
+        tags: String(d.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean)
+      };
+      const updated = await crmService.updateLead(holdedApiKey, selectedLead.id, payload);
+      const merged = { ...selectedLead, ...(updated && updated.id ? updated : { ...payload, userId: payload.ownerId, ownerName: people.find(p => p.id === payload.ownerId)?.name || '' }) };
+      updateLeads(prev => prev.map(l => l.id === selectedLead.id ? merged : l));
+      setSelectedLead(merged);
       setIsEditingLead(false);
-    } catch (e) {
-      alert("Error actualizando oportunidad");
+    } catch (e: any) {
+      alert("Error actualizando oportunidad: " + (e?.message || ''));
     }
   };
 
+  const openLead = (lead: any) => {
+    setSelectedLead(lead);
+    setIsEditingLead(false);
+    setEditLeadData({
+      name: lead.name || '',
+      value: lead.value || 0,
+      dueDate: lead.dueDate ? String(lead.dueDate).slice(0, 10) : '',
+      ownerId: lead.userId || '',
+      probability: lead.probability ?? '',
+      hot: Boolean(lead.hot),
+      tags: (lead.tags || []).join(', ')
+    });
+  };
+
+  const applyLeadChange = (id: string, patch: any) => {
+    updateLeads(prev => prev.map(l => l.id === id ? { ...l, ...patch } : l));
+    setSelectedLead((prev: any) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+  };
+
+  // Ganada / Perdida (con motivo) / Reabrir -> endpoints propios de CRM v2
   const handleUpdateLeadStatus = async (status: number) => {
     if (!holdedApiKey || !selectedLead) return;
+    if (status === 2) {
+      setLoseForm({ reasonId: '', note: '' });
+      setLoseTarget(selectedLead);
+      return;
+    }
     try {
       setStatusUpdating(status);
-      await crmService.updateLead(holdedApiKey, selectedLead.id, { status });
-      setLeads(prev => prev.map(l => l.id === selectedLead.id ? { ...l, status } : l));
-      setSelectedLead({ ...selectedLead, status });
-    } catch (e) {
-      alert("Error actualizando estado de la oportunidad");
+      if (status === 1) await crmService.winLead(holdedApiKey, selectedLead.id);
+      else await crmService.reopenLead(holdedApiKey, selectedLead.id);
+      applyLeadChange(selectedLead.id, { status, lostReasonId: null, lostNote: null, closedAt: status === 1 ? new Date().toISOString() : null });
+    } catch (e: any) {
+      alert("Error actualizando estado de la oportunidad: " + (e?.message || ''));
+    } finally {
+      setStatusUpdating(null);
+    }
+  };
+
+  const handleConfirmLose = async () => {
+    if (!holdedApiKey || !loseTarget) return;
+    try {
+      setStatusUpdating(2);
+      await crmService.loseLead(holdedApiKey, loseTarget.id, loseForm.reasonId || null, loseForm.note || null);
+      applyLeadChange(loseTarget.id, { status: 2, lostReasonId: loseForm.reasonId || null, lostNote: loseForm.note || null, closedAt: new Date().toISOString() });
+      setLoseTarget(null);
+    } catch (e: any) {
+      alert("Error al marcar como perdida: " + (e?.message || ''));
     } finally {
       setStatusUpdating(null);
     }
@@ -445,10 +468,13 @@ export function CRMView() {
         };
         setContacts(prev => [createdContact, ...prev]);
         setSearchedContacts(prev => [createdContact, ...prev]);
-        setNewLead(prev => ({ ...prev, contactId: res.id, contactName: newContact.name }));
+        setNewLead(prev => ({ ...prev, contactId: res.id, contactName: newContact.name, contactIsPerson: Boolean(newContact.isperson) }));
         setContactSearch(newContact.name);
         setIsCreatingContact(false);
         setShowContactDropdown(false);
+        setNewContact(EMPTY_CONTACT);
+        const createdEmail = newContact.email.trim().toLowerCase();
+        emailOpportunities.update((d, email) => email === createdEmail ? { ...d, contacts: [...d.contacts, createdContact] } : d);
       } else {
         alert("Error al guardar el contacto en Holded.");
       }
@@ -459,26 +485,64 @@ export function CRMView() {
 
   const handleCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holdedApiKey || !selectedFunnel) return;
+    if (!holdedApiKey || !selectedFunnel || isSavingLead) return;
     const firstStage = currentFunnelInfo?.stages?.[0]?.stageId || '';
+    const isMember = people.some(m => m.id === holdedUserId);
     try {
-      await crmService.createLead(holdedApiKey, {
+      setIsSavingLead(true);
+      const created = await crmService.createLead(holdedApiKey, {
         name: newLead.name || newLead.contactName,
-        contactId: newLead.contactId,
-        value: Number(newLead.value),
         funnelId: selectedFunnel,
-        stageId: firstStage
+        stageId: firstStage,
+        value: newLead.value === '' ? 0 : Number(newLead.value),
+        dueDate: newLead.dueDate || null,
+        ownerId: newLead.ownerId || (isMember ? holdedUserId : null),
+        contactName: newLead.contactName,
+        ...(newLead.contactIsPerson ? { personId: newLead.contactId } : { companyId: newLead.contactId })
       });
-      await loadData();
+      // Se añade a la lista sin volver a descargar el CRM
+      setLeads(prev => [created, ...prev]);
+      emailOpportunities.update(d => d.contacts.some(c => c.id === created.companyId || c.id === created.personId)
+        ? { ...d, deals: [created, ...d.deals] }
+        : d);
       setIsCreating(false);
-      setNewLead({ name: '', value: '', contactId: '', contactName: '' });
+      setNewLead({ name: '', value: '', contactId: '', contactName: '', contactIsPerson: false, dueDate: '', ownerId: '' });
       setContactSearch('');
-    } catch(e) {
-      alert("Error creando oportunidad");
+    } catch(e: any) {
+      alert("Error creando oportunidad: " + (e?.message || ''));
+    } finally {
+      setIsSavingLead(false);
     }
   };
 
+  // Alta desde el correo abierto: se rellena el formulario y el usuario revisa y confirma
+  const startLeadFromEmail = (contact: any | null) => {
+    setNewLead({
+      ...newLead,
+      name: cleanSubject(openEmail?.subject || ''),
+      contactId: contact?.id || '',
+      contactName: contact?.name || '',
+      contactIsPerson: Boolean(contact?.isPerson ?? contact?.isperson)
+    });
+    setContactSearch(contact?.name || '');
+    setShowContactDropdown(false);
+    setIsCreating(true);
+    if (!contact && emailPerson) {
+      setNewContact({ ...EMPTY_CONTACT, name: emailPerson.name || emailPerson.email, email: emailPerson.email, type: 'lead' });
+      setIsCreatingContact(true);
+    }
+  };
+
+  // El detalle toma etapas y miembros del embudo activo, así que se cambia al de la oportunidad
+  const openLeadFromEmail = (lead: any) => {
+    if (funnels.some(f => f.id === lead.funnelId)) setSelectedFunnel(lead.funnelId);
+    openLead(lead);
+  };
+
   const currentFunnelInfo = funnels.find(f => f.id === selectedFunnel);
+  const people: Person[] = [...new Map<string, Person>(
+    [...accountUsers, ...(currentFunnelInfo?.members || [])].map((m: Person) => [m.id, m])
+  ).values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
   const currentLeads = leads.filter(l => {
     if (l.funnelId !== selectedFunnel) return false;
     if (statusFilter === 'open' && l.status !== 0) return false;
@@ -498,6 +562,11 @@ export function CRMView() {
 
     return true;
   });
+  // Campos personalizados: la API permite leerlos, pero no cambiarlos
+  const leadCustomFields = Object.entries(selectedLead?.customFields || {}).flatMap(([id, value]) => {
+    const field = [...(selectedLead.ownCustomFields || []), ...(currentFunnelInfo?.customFields || [])].find((f: any) => f.id === id);
+    return field ? [{ id, name: field.name, value: Array.isArray(value) ? value.join(', ') : String(value) }] : [];
+  });
   const filteredContacts = contacts.filter(c => c.name?.toLowerCase().includes(contactSearch.toLowerCase()));
 
   const funnelStats = React.useMemo(() => {
@@ -511,7 +580,8 @@ export function CRMView() {
     const lostValue = lostLeads.reduce((sum, l) => sum + (Number(l.value) || 0), 0);
     
     const totalClosed = wonLeads.length + lostLeads.length;
-    const conversionRate = totalClosed > 0 ? Math.round((wonLeads.length / totalClosed) * 100) : 0;
+    const historyReady = !!historyLoaded[`${selectedFunnel}:won`] && !!historyLoaded[`${selectedFunnel}:lost`];
+    const conversionRate = historyReady && totalClosed > 0 ? Math.round((wonLeads.length / totalClosed) * 100) : null;
     
     return {
       openCount: openLeads.length,
@@ -523,12 +593,56 @@ export function CRMView() {
       totalCount: funnelLeads.length,
       conversionRate
     };
-  }, [leads, selectedFunnel]);
+  }, [leads, selectedFunnel, historyLoaded]);
 
   if (loading && leads.length === 0) return <Spinner />;
 
+  if (error && funnels.length === 0) {
+    return (
+      <div className="p-6 h-full flex items-center justify-center bg-gray-50/50">
+        <div className="max-w-sm bg-white border border-amber-200 rounded-xl p-4 text-sm space-y-3 shadow-sm">
+          <p className="font-bold text-amber-800">No se pudo cargar el CRM</p>
+          <p className="text-xs text-amber-700 break-words">{error}</p>
+          <button onClick={() => loadData()} className="w-full bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Reintentar</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!loading && funnels.length === 0) {
+    return (
+      <div className="p-6 h-full flex items-center justify-center bg-gray-50/50">
+        <div className="max-w-sm bg-white border border-gray-200 rounded-xl p-4 text-sm space-y-3 shadow-sm text-center">
+          <p className="font-bold text-gray-800">No hay embudos disponibles</p>
+          <p className="text-xs text-gray-500">Holded no ha devuelto ningún embudo para tu cuenta. Puedes crear uno nuevo o reintentar.</p>
+          <div className="flex gap-2">
+            <button onClick={() => setIsFunnelManagerOpen(true)} className="flex-1 bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Crear embudo</button>
+            <button onClick={() => loadData()} className="flex-1 border border-gray-200 rounded-lg py-2 text-sm font-bold text-gray-600">Reintentar</button>
+          </div>
+        </div>
+        <FunnelManagerModal isOpen={isFunnelManagerOpen} onClose={() => setIsFunnelManagerOpen(false)} funnels={funnels} people={people} onChanged={async (id) => { await loadData(); if (id) setSelectedFunnel(id); }} />
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 pb-1 space-y-3 h-full flex flex-col bg-gray-50/50">
+      {emailPerson && (
+        <EmailOpportunitiesCard
+          people={emailPeople}
+          selected={emailPerson}
+          onSelect={email => setPickedPerson({ threadId: openEmail!.threadId, email })}
+          contacts={emailOpportunities.data?.contacts ?? null}
+          deals={emailOpportunities.data?.deals ?? []}
+          funnels={funnels}
+          loading={emailOpportunities.loading}
+          error={emailOpportunities.error}
+          onReload={emailOpportunities.reload}
+          onOpenDeal={openLeadFromEmail}
+          onNewDeal={startLeadFromEmail}
+          onNewContact={() => startLeadFromEmail(null)}
+        />
+      )}
       <div className="flex justify-between items-center bg-white p-3 rounded-lg border border-gray-200 shadow-sm relative z-10 gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-1 min-w-[280px]">
           {/* Funnel Selector */}
@@ -590,6 +704,14 @@ export function CRMView() {
             <span className="hidden sm:inline">Contactos (v2)</span>
           </button>
 
+          <button
+            onClick={() => setIsFunnelManagerOpen(true)}
+            className="px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 flex items-center gap-1.5"
+            title="Crear, editar o eliminar embudos"
+          >
+            <Briefcase size={13} /> <span className="hidden sm:inline">Embudos</span>
+          </button>
+
           {/* Status Filter */}
           <div className="flex items-center gap-1.5 bg-gray-100 p-1 rounded-md border border-gray-200/50">
             <span className="text-[10px] font-bold text-gray-400 uppercase px-1.5">Filtro:</span>
@@ -607,6 +729,7 @@ export function CRMView() {
                 {s === 'all' ? 'Todos' : s === 'open' ? 'En curso' : s === 'won' ? 'Ganadas' : 'Perdidas'}
               </button>
             ))}
+            {loadingHistory && <span className="text-[10px] text-gray-400 px-1 animate-pulse">cargando…</span>}
           </div>
 
           {/* View Toggle */}
@@ -691,12 +814,13 @@ export function CRMView() {
           </div>
           <div className="min-w-0">
             <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Conversión</p>
-            <h3 className="text-sm font-bold text-gray-800 mt-0.5">{funnelStats.conversionRate}%</h3>
+            <h3 className="text-sm font-bold text-gray-800 mt-0.5">{funnelStats.conversionRate === null ? '—' : `${funnelStats.conversionRate}%`}</h3>
           </div>
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto -mx-4 px-4 pb-1">
+      {/* Con la tarjeta del correo, el panel hace scroll en vez de aplastar el tablero */}
+      <div className={cn("flex-1 overflow-auto -mx-4 px-4 pb-1", emailPerson && "min-h-60")}>
         {viewMode === 'list' ? (
           <div className="space-y-2">
             {currentLeads.length === 0 ? (
@@ -721,7 +845,7 @@ export function CRMView() {
               currentLeads.map(lead => {
                 const stageName = currentFunnelInfo?.stages?.find((s:any) => s.stageId === lead.stageId)?.name || 'Desconocido';
                 return (
-                  <div key={lead.id} onClick={() => { setSelectedLead(lead); setEditLeadData({ name: lead.name, value: lead.value }); }} className={`bg-white p-3 rounded-xl border-l-4 border-y border-r border-gray-200 flex justify-between items-center group cursor-pointer hover:shadow-md transition-all ${lead.status === 1 ? 'border-l-green-500' : (lead.status === 2 || lead.status === -1 ? 'border-l-red-500 opacity-70' : 'border-l-blue-400')}`}>
+                  <div key={lead.id} onClick={() => openLead(lead)} className={`bg-white p-3 rounded-xl border-l-4 border-y border-r border-gray-200 flex justify-between items-center group cursor-pointer hover:shadow-md transition-all ${lead.status === 1 ? 'border-l-green-500' : (lead.status === 2 || lead.status === -1 ? 'border-l-red-500 opacity-70' : 'border-l-blue-400')}`}>
                     <div className="flex-1 min-w-0">
                       <h4 className="text-sm font-semibold text-gray-800 truncate">{lead.name || lead.contactName || '(Sin nombre)'}</h4>
                       <div className="flex items-center text-[10px] text-gray-500 mt-1 gap-2">
@@ -781,7 +905,7 @@ export function CRMView() {
                             await handleDropOnLead(draggedLeadId, lead.id, stage.stageId, stageLeads);
                           }
                         }}
-                        onClick={() => { setSelectedLead(lead); setEditLeadData({ name: lead.name, value: lead.value }); }} 
+                        onClick={() => openLead(lead)} 
                         className={`bg-white p-4 rounded-xl shadow-sm cursor-pointer hover:shadow-md transition-all active:scale-95 border-2 relative group ${lead.status === 1 ? 'border-green-400 bg-green-50/10' : (lead.status === 2 || lead.status === -1 ? 'border-red-200 opacity-60' : 'border-gray-200 hover:border-blue-400')}`}
                       >
                         <div className="flex justify-between items-start gap-2 mb-2">
@@ -899,10 +1023,10 @@ export function CRMView() {
                             <button
                               type="button"
                               onClick={() => {
-                                setNewContact(prev => ({
-                                  ...prev,
+                                setNewContact({
+                                  ...EMPTY_CONTACT,
                                   name: contactSearch,
-                                }));
+                                });
                                 setIsCreatingContact(true);
                                 setShowContactDropdown(false);
                               }}
@@ -919,7 +1043,7 @@ export function CRMView() {
                                 <div 
                                   key={c.id} 
                                   onClick={() => { 
-                                    setNewLead({...newLead, contactId: c.id, contactName: c.name}); 
+                                    setNewLead({...newLead, contactId: c.id, contactName: c.name, contactIsPerson: Boolean(c.isPerson ?? c.is_person)}); 
                                     setContactSearch(c.name); 
                                     setShowContactDropdown(false); 
                                   }} 
@@ -950,10 +1074,10 @@ export function CRMView() {
                             <button
                               type="button"
                               onClick={() => {
-                                setNewContact(prev => ({
-                                  ...prev,
+                                setNewContact({
+                                  ...EMPTY_CONTACT,
                                   name: contactSearch,
-                                }));
+                                });
                                 setIsCreatingContact(true);
                                 setShowContactDropdown(false);
                               }}
@@ -967,6 +1091,17 @@ export function CRMView() {
                  )}
                </div>
                <div>
+                 <label htmlFor="new-lead-funnel" className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Embudo</label>
+                 <select
+                   id="new-lead-funnel"
+                   value={selectedFunnel}
+                   onChange={e => { setSelectedFunnel(e.target.value); setNewLead({...newLead, ownerId: ''}); }}
+                   className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm"
+                 >
+                   {funnels.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                 </select>
+               </div>
+               <div>
                   <label className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Valor (€)</label>
                   <input 
                     type="number" step="0.01" value={newLead.value} onChange={e => setNewLead({...newLead, value: e.target.value})}
@@ -974,8 +1109,21 @@ export function CRMView() {
                     placeholder="0.00"
                   />
                </div>
-               <button type="submit" disabled={!newLead.contactId} className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-lg hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
-                 <Check size={16} /> Crear Oportunidad
+               <div className="grid grid-cols-2 gap-3">
+                 <div>
+                   <label className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Cierre previsto</label>
+                   <input type="date" value={newLead.dueDate} onChange={e => setNewLead({...newLead, dueDate: e.target.value})} className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm" />
+                 </div>
+                 <div>
+                   <label className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Responsable</label>
+                   <select value={newLead.ownerId} onChange={e => setNewLead({...newLead, ownerId: e.target.value})} className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm">
+                     <option value="">Yo (por defecto)</option>
+                     {people.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                   </select>
+                 </div>
+               </div>
+               <button type="submit" disabled={!newLead.contactId || isSavingLead} className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-lg hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
+                 <Check size={16} /> {isSavingLead ? 'Creando…' : 'Crear Oportunidad'}
                </button>
              </form>
           </div>
@@ -1176,23 +1324,50 @@ export function CRMView() {
                 <div className="bg-white border border-gray-100 rounded-2xl p-5 shadow-sm space-y-4">
                   <div className="flex justify-between items-center">
                     <h3 className="text-[11px] font-bold text-gray-400 uppercase tracking-widest">Información General</h3>
-                    <button onClick={() => setIsEditingLead(!isEditingLead)} className="text-blue-600 text-xs font-bold hover:underline">
-                      {isEditingLead ? 'Cerrar' : 'Editar'}
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button onClick={() => handleDeleteLead(selectedLead.id)} className="text-red-500 text-xs font-bold hover:underline flex items-center gap-1"><Trash2 size={12} /> Eliminar</button>
+                      <button onClick={() => setIsEditingLead(!isEditingLead)} className="text-blue-600 text-xs font-bold hover:underline">
+                        {isEditingLead ? 'Cerrar' : 'Editar'}
+                      </button>
+                    </div>
                   </div>
                   {isEditingLead ? (
-                    <div className="space-y-4">
-                        <input className="w-full border border-gray-200 rounded-lg p-2 text-sm" value={editLeadData.name} onChange={e => setEditLeadData({...editLeadData, name: e.target.value})} />
-                        <input className="w-full border border-gray-200 rounded-lg p-2 text-sm" type="number" value={editLeadData.value} onChange={e => setEditLeadData({...editLeadData, value: Number(e.target.value)})} />
+                    <div className="space-y-3">
+                        <input className="w-full border border-gray-200 rounded-lg p-2 text-sm" placeholder="Nombre" value={editLeadData.name} onChange={e => setEditLeadData({...editLeadData, name: e.target.value})} />
+                        <div className="grid grid-cols-2 gap-3">
+                          <label className="text-[10px] text-gray-400 font-bold uppercase">Importe (€)
+                            <input className="mt-1 w-full border border-gray-200 rounded-lg p-2 text-sm text-gray-800 normal-case" type="number" step="0.01" value={editLeadData.value} onChange={e => setEditLeadData({...editLeadData, value: Number(e.target.value)})} />
+                          </label>
+                          <label className="text-[10px] text-gray-400 font-bold uppercase">Probabilidad %
+                            <input className="mt-1 w-full border border-gray-200 rounded-lg p-2 text-sm text-gray-800 normal-case" type="number" min={0} max={100} value={editLeadData.probability} onChange={e => setEditLeadData({...editLeadData, probability: e.target.value})} placeholder="Según etapa" />
+                          </label>
+                          <label className="text-[10px] text-gray-400 font-bold uppercase">Cierre previsto
+                            <input className="mt-1 w-full border border-gray-200 rounded-lg p-2 text-sm text-gray-800 normal-case" type="date" value={editLeadData.dueDate} onChange={e => setEditLeadData({...editLeadData, dueDate: e.target.value})} />
+                          </label>
+                          <label className="text-[10px] text-gray-400 font-bold uppercase">Responsable
+                            <select className="mt-1 w-full border border-gray-200 rounded-lg p-2 text-sm text-gray-800 normal-case" value={editLeadData.ownerId} onChange={e => setEditLeadData({...editLeadData, ownerId: e.target.value})}>
+                              <option value="">Sin asignar</option>
+                              {people.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                        <input className="w-full border border-gray-200 rounded-lg p-2 text-sm" placeholder="Etiquetas separadas por comas" value={editLeadData.tags} onChange={e => setEditLeadData({...editLeadData, tags: e.target.value})} />
+                        <label className="flex items-center gap-2 text-xs font-semibold text-gray-600"><input type="checkbox" checked={editLeadData.hot} onChange={e => setEditLeadData({...editLeadData, hot: e.target.checked})} className="accent-orange-500" /> Oportunidad caliente 🔥</label>
                         <button onClick={handleSaveLeadEdit} className="w-full bg-blue-600 text-white rounded-lg py-2 text-sm font-bold">Guardar</button>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-6">
                       <div>
                         <p className="text-[10px] text-gray-400 mb-1">Etapa</p>
-                        <p className="text-sm font-bold text-gray-700 bg-gray-100 px-2 py-1 rounded inline-block">
-                          {currentFunnelInfo?.stages?.find((s:any) => s.stageId === selectedLead.stageId)?.name || 'N/A'}
-                        </p>
+                        <select
+                          value={selectedLead.stageId}
+                          onChange={e => handleUpdateStage(selectedLead.id, e.target.value)}
+                          disabled={selectedLead.status !== 0}
+                          className="text-sm font-bold text-gray-700 bg-gray-100 px-2 py-1 rounded max-w-full disabled:opacity-70"
+                          title={selectedLead.status !== 0 ? 'Reabre la oportunidad para moverla de etapa' : 'Mover a otra etapa'}
+                        >
+                          {(currentFunnelInfo?.stages || []).map((st: any) => <option key={st.stageId} value={st.stageId}>{st.name}</option>)}
+                        </select>
                       </div>
                       <div>
                         <p className="text-[10px] text-gray-400 mb-1">Valoración</p>
@@ -1200,6 +1375,34 @@ export function CRMView() {
                           €{selectedLead.value}
                         </p>
                       </div>
+                      <div>
+                        <p className="text-[10px] text-gray-400 mb-1">Responsable</p>
+                        <p className="text-sm text-gray-700 font-semibold">{selectedLead.ownerName || 'Sin asignar'}</p>
+                      </div>
+                      <div>
+                        <p className="text-[10px] text-gray-400 mb-1">Cierre previsto</p>
+                        <p className="text-sm text-gray-700 font-semibold">{selectedLead.dueDate ? formatSafeDate(selectedLead.dueDate, 'd MMM yyyy', { locale: es }, '—') : '—'}</p>
+                      </div>
+                      {(selectedLead.probability != null || selectedLead.hot || selectedLead.isRotting || (selectedLead.tags || []).length > 0) && (
+                        <div className="col-span-2 flex flex-wrap gap-1.5">
+                          {selectedLead.probability != null && <span className="text-[11px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full">{selectedLead.probability}% prob.</span>}
+                          {selectedLead.hot && <span className="text-[11px] font-bold bg-orange-50 text-orange-700 px-2 py-0.5 rounded-full">🔥 Caliente</span>}
+                          {selectedLead.isRotting && <span className="text-[11px] font-bold bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">⏳ Estancada</span>}
+                          {(selectedLead.tags || []).map((t: string) => <span key={t} className="text-[11px] font-medium bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">#{t}</span>)}
+                        </div>
+                      )}
+                      {selectedLead.status === 2 && (selectedLead.lostReasonId || selectedLead.lostNote) && (
+                        <div className="col-span-2 text-xs bg-red-50 border border-red-100 text-red-700 rounded-lg px-3 py-2">
+                          <b>Motivo de pérdida:</b> {(currentFunnelInfo?.lostReasons || []).find((r: any) => r.id === selectedLead.lostReasonId)?.label?.replace(/^sys-/, '') || '—'}
+                          {selectedLead.lostNote ? ` · ${selectedLead.lostNote}` : ''}
+                        </div>
+                      )}
+                      {leadCustomFields.map(f => (
+                        <div key={f.id}>
+                          <p className="text-[10px] text-gray-400 mb-1">{f.name}</p>
+                          <p className="text-sm text-gray-700 font-semibold break-words">{f.value}</p>
+                        </div>
+                      ))}
                       <div className="col-span-2 pt-3 mt-1 border-t border-gray-100 flex gap-3">
                         {selectedLead.status === 1 ? (
                           <div className="flex-1 bg-green-100 text-green-700 font-bold py-2 rounded-lg text-center text-sm flex items-center justify-center border border-green-200 shadow-sm transition-all animate-in zoom-in-95">
@@ -1246,132 +1449,46 @@ export function CRMView() {
                     </div>
                   )}
                 </div>
-
-                {/* Actividades Section */}
-                <div className="space-y-4">
-                  <div className="flex justify-between items-center">
-                     <h3 className="text-sm font-bold text-gray-800 flex items-center gap-2">
-                        <List size={18} className="text-blue-500" />
-                        Actividades
-                     </h3>
-                     <button onClick={() => setIsAddingActivity(true)} className="flex items-center gap-1 text-[11px] font-bold text-blue-600 bg-blue-50 px-3 py-1.5 rounded-full hover:bg-blue-100 transition-colors">
-                        <Plus size={14} /> Nueva
-                     </button>
-                  </div>
-
-                  {isAddingActivity && (
-                    <form onSubmit={handleCreateActivity} className="bg-gray-50 border border-gray-200 rounded-2xl p-5 space-y-5 animate-in slide-in-from-top-4 duration-300">
-                      <input 
-                        type="text" required placeholder="Título de la actividad..."
-                        value={newActivity.title} onChange={e => setNewActivity({...newActivity, title: e.target.value})}
-                        className="w-full text-base font-semibold bg-transparent border-b border-gray-200 py-1 focus:border-blue-500 outline-none placeholder:text-gray-400"
-                      />
-                      
-                      <div className="flex flex-wrap gap-2.5">
-                        {ACTIVITY_TYPES.map((type) => (
-                          <button
-                            key={type.id} type="button"
-                            onClick={() => setNewActivity({...newActivity, type: type.id})}
-                            className={cn(
-                              "flex flex-col items-center justify-center w-[68px] h-[68px] rounded-2xl transition-all border shadow-sm",
-                              newActivity.type === type.id 
-                                ? "bg-blue-600 text-white border-blue-600 scale-105" 
-                                : "bg-white text-gray-400 border-gray-100 hover:bg-gray-50"
-                            )}
-                          >
-                            <type.icon size={20} className={newActivity.type === type.id ? 'text-white' : 'text-gray-400'} />
-                            <span className="text-[9px] mt-1.5 font-bold uppercase tracking-tighter">{type.name}</span>
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="grid grid-cols-1 gap-3">
-                        <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-3">
-                           <Calendar size={18} className="text-gray-400" />
-                           <input type="date" value={newActivity.date} onChange={e => setNewActivity({...newActivity, date: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                        </div>
-                        <div className="grid grid-cols-2 gap-3">
-                           <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-2">
-                             <Clock size={16} className="text-gray-400" />
-                             <span className="text-[10px] text-gray-400 font-bold uppercase">De</span>
-                             <input type="time" value={newActivity.startTime} onChange={e => setNewActivity({...newActivity, startTime: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                           </div>
-                           <div className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-2">
-                             <Clock size={16} className="text-gray-400" />
-                             <span className="text-[10px] text-gray-400 font-bold uppercase">A</span>
-                             <input type="time" value={newActivity.endTime} onChange={e => setNewActivity({...newActivity, endTime: e.target.value})} className="text-sm font-semibold border-none bg-transparent focus:ring-0 p-0 flex-1" />
-                           </div>
-                        </div>
-                      </div>
-
-                      <textarea 
-                        placeholder="Añadir notas internas..."
-                        value={newActivity.notes} onChange={e => setNewActivity({...newActivity, notes: e.target.value})}
-                        className="w-full text-sm bg-white border border-gray-100 rounded-xl p-4 min-h-[100px] outline-none focus:border-blue-500 transition-all resize-none shadow-inner"
-                      />
-
-                      <div className="flex items-center gap-3 bg-white p-3 rounded-xl border border-gray-100">
-                        <input type="checkbox" id="comp" checked={newActivity.completed} onChange={e => setNewActivity({...newActivity, completed: e.target.checked})} className="w-5 h-5 rounded-lg border-gray-200 text-blue-600 focus:ring-blue-500" />
-                        <label htmlFor="comp" className="text-sm font-bold text-gray-600">Marcar como completada</label>
-                      </div>
-
-                      <div className="flex gap-3">
-                        <button type="submit" className="flex-1 bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-xl hover:bg-blue-700 transition-all">Crear Actividad</button>
-                        <button type="button" onClick={() => setIsAddingActivity(false)} className="px-6 bg-white border border-gray-200 text-gray-500 py-3.5 rounded-xl font-bold text-sm hover:bg-gray-50">Cancelar</button>
-                      </div>
-                    </form>
-                  )}
-
-                  <div className="space-y-3">
-                    {loadingActivities ? (
-                      <div className="text-center py-8 text-gray-400 text-xs animate-pulse">Sincronizando historial...</div>
-                    ) : activities.length > 0 ? (
-                      activities.map((act: any) => {
-                        const mapHoldedKindToLocal = (kind: string) => {
-                          const map: Record<string, string> = { call: 'llamada', meeting: 'reunion', email: 'email', flight: 'vuelo', lunch: 'comida', task: 'tarea', note: 'nota', dinner: 'comida' };
-                          return map[kind] || kind;
-                        };
-                        const typeInfo = ACTIVITY_TYPES.find(t => t.id === mapHoldedKindToLocal(act.kind || act.type)) || ACTIVITY_TYPES[0];
-                        const actName = act.name || act.title || 'Actividad sin título';
-                        const actNotes = act.desc || act.notes;
-                        const actDate = act.startDate || act.date;
-                        const isCompleted = act.status === 1 || act.completed;
-
-                        return (
-                          <div key={act.id} className="p-4 bg-white border border-gray-50 rounded-2xl flex gap-4 hover:shadow-lg transition-all group">
-                             <div className={cn("w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-sm transition-transform group-hover:scale-110", typeInfo.color)}>
-                               <typeInfo.icon size={20} className="text-white" />
-                             </div>
-                             <div className="flex-1 min-w-0">
-                               <div className="flex justify-between items-start">
-                                 <h4 className="text-sm font-bold text-gray-800 truncate">{actName}</h4>
-                                 {isCompleted && <div className="bg-green-100 p-1 rounded-full"><Check size={12} className="text-green-600" /></div>}
-                               </div>
-                               <p className="text-[10px] font-bold text-gray-400 mt-1 uppercase tracking-wider">
-                                 {typeInfo.name} {actDate ? `• ${formatSafeDate(actDate, 'd MMM yyyy, HH:mm', { locale: es })}` : ''}
-                               </p>
-                               {actNotes && (
-                                 <p className="text-xs text-gray-500 mt-2 line-clamp-3 leading-relaxed border-l-2 border-gray-100 pl-3 italic">
-                                   {actNotes}
-                                 </p>
-                               )}
-                             </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="text-center py-12 bg-gray-50/50 rounded-3xl border border-dashed border-gray-200">
-                        <FileText size={40} className="mx-auto text-gray-200 mb-3" />
-                        <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Sin actividad reciente</p>
-                      </div>
-                    )}
-                  </div>
+                <div key={selectedLead.id}>
+                  <DealActivityPanel dealId={selectedLead.id} contactId={selectedLead.contactId} people={people} />
                 </div>
              </div>
           </div>
         </div>
       )}
       {/* MODAL DIRECTORIO COMPLETO DE CONTACTOS (HOLDED V2 SEARCH) */}
+      {loseTarget && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[60] flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl p-5 space-y-3">
+            <h3 className="font-bold text-gray-800">Marcar como perdida</h3>
+            <p className="text-xs text-gray-500 truncate">{loseTarget.name}</p>
+            <select value={loseForm.reasonId} onChange={e => setLoseForm({ ...loseForm, reasonId: e.target.value })} className="w-full border border-gray-200 rounded-lg p-2 text-sm">
+              <option value="">Motivo (opcional)</option>
+              {(funnels.find(f => f.id === loseTarget.funnelId)?.lostReasons || []).map((r: any) => (
+                <option key={r.id} value={r.id}>{String(r.label).replace(/^sys-/, '')}</option>
+              ))}
+            </select>
+            <textarea value={loseForm.note} onChange={e => setLoseForm({ ...loseForm, note: e.target.value })} rows={3} placeholder="Comentario (opcional)" className="w-full border border-gray-200 rounded-lg p-2 text-sm" />
+            <div className="flex gap-2">
+              <button onClick={handleConfirmLose} disabled={statusUpdating !== null} className="flex-1 bg-red-600 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50">{statusUpdating === 2 ? 'Guardando…' : 'Marcar perdida'}</button>
+              <button onClick={() => setLoseTarget(null)} className="px-4 border border-gray-200 rounded-lg text-sm font-bold text-gray-600">Cancelar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <FunnelManagerModal
+        isOpen={isFunnelManagerOpen}
+        onClose={() => setIsFunnelManagerOpen(false)}
+        funnels={funnels}
+        people={people}
+        onChanged={async (selectId) => {
+          await loadData();
+          if (selectId) setSelectedFunnel(selectId);
+          else if (!funnels.some(f => f.id === selectedFunnel)) setSelectedFunnel('');
+        }}
+      />
+
       <ContactsDirectoryModal
         isOpen={isContactsDirectoryOpen}
         onClose={() => setIsContactsDirectoryOpen(false)}
@@ -1379,7 +1496,8 @@ export function CRMView() {
           setNewLead(prev => ({
             ...prev,
             contactId: contact.id,
-            contactName: contact.name
+            contactName: contact.name,
+            contactIsPerson: Boolean(contact.isPerson ?? contact.is_person)
           }));
           setContactSearch(contact.name);
           setIsCreating(true);

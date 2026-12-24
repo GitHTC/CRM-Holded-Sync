@@ -127,3 +127,17 @@ export function toDateInputValue(value: any): string {
     return '';
   }
 }
+
+/**
+ * Fecha y hora como las documenta Holded (2026-06-17T11:00:00+02:00). No sirve toISOString():
+ * Holded responde 400 si la hora lleva milisegundos.
+ */
+export function toHoldedDateTime(d: Date): string {
+  return format(d, "yyyy-MM-dd'T'HH:mm:ssxxx");
+}
+
+/** Medianoche UTC de un día (yyyy-MM-dd), con desfase opcional en días: así van las actividades de día completo. */
+export function toHoldedUtcMidnight(day: string, offsetDays = 0): string {
+  const d = new Date(Date.parse(`${day}T00:00:00Z`) + offsetDays * 86_400_000);
+  return `${d.toISOString().slice(0, 10)}T00:00:00+00:00`;
+}

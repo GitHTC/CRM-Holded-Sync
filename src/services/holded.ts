@@ -1,74 +1,10 @@
 const chromeObj = typeof window !== 'undefined' ? (window as any).chrome : undefined;
 const isExtension = chromeObj && chromeObj.runtime && chromeObj.runtime.id;
-const BASE_URL = isExtension ? 'https://api.holded.com/api' : '/api/holded';
-
-export const HOLDED_CRM_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_PROJECTS_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_TEAM_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_INVOICING_API_URL = `${BASE_URL}/v2`;
+// Las rutas se construyen siempre contra el gateway seguro (nunca directamente contra Holded).
+// En la extensión la petición la firma el service worker con el token de Google del usuario.
+const BASE_URL = '/api/holded';
 
 // --- HOLDED API V2 MAPPERS ---
-
-function mapLeadToV1(lead: any): any {
-  if (!lead) return lead;
-  
-  // Map status from Enum ('open', 'won', 'lost') to numeric (0, 1, 2)
-  let statusNum = 0;
-  if (lead.status === 'won') statusNum = 1;
-  else if (lead.status === 'lost') statusNum = 2;
-  else if (typeof lead.status === 'number') statusNum = lead.status;
-
-  return {
-    ...lead,
-    funnelId: lead.funnel_id || lead.funnelId,
-    stageId: lead.stage_id || lead.stageId,
-    contactId: lead.contact_id || lead.contactId,
-    contactName: lead.contact_name || lead.contactName,
-    personId: lead.person_id || lead.personId,
-    personName: lead.person_name || lead.personName,
-    userId: lead.user_id || lead.userId,
-    dueDate: lead.due_date || lead.dueDate,
-    createdAt: lead.created_at || lead.createdAt,
-    updatedAt: lead.updated_at || lead.updatedAt,
-    customFields: lead.custom_fields || lead.customFields,
-    status: statusNum
-  };
-}
-
-function mapLeadToV2Payload(lead: any): any {
-  if (!lead) return lead;
-  const payload: any = { ...lead };
-  
-  if (lead.contactId) {
-    payload.contact_id = lead.contactId;
-    delete payload.contactId;
-  }
-  if (lead.funnelId) {
-    payload.funnel_id = lead.funnelId;
-    delete payload.funnelId;
-  }
-  if (lead.stageId) {
-    payload.stage_id = lead.stageId;
-    delete payload.stageId;
-  }
-  if (lead.dueDate) {
-    payload.due_date = lead.dueDate;
-    delete payload.dueDate;
-  }
-  if (lead.customFields) {
-    payload.custom_fields = lead.customFields;
-    delete payload.customFields;
-  }
-  
-  // Map status from number to Enum string if present
-  if (typeof lead.status === 'number') {
-    if (lead.status === 1) payload.status = 'won';
-    else if (lead.status === 2 || lead.status === -1) payload.status = 'lost';
-    else payload.status = 'open';
-  }
-  
-  return payload;
-}
 
 function mapContactToV1(contact: any): any {
   if (!contact) return contact;
@@ -127,131 +63,6 @@ function mapContactToV2Payload(contact: any): any {
   return payload;
 }
 
-function mapProjectToV1(project: any): any {
-  if (!project) return project;
-  return {
-    ...project,
-    contactId: project.contact_id || project.contactId,
-    contactName: project.contact_name || project.contactName,
-    startDate: project.start_date || project.startDate,
-    dueDate: project.due_date || project.dueDate,
-    numberOfTasks: project.number_of_tasks !== undefined ? project.number_of_tasks : project.numberOfTasks,
-    completedTasks: project.completed_tasks !== undefined ? project.completed_tasks : project.completedTasks,
-    allowNotifications: project.allow_notifications || project.allowNotifications,
-    users: project.users || {},
-    tags: Array.isArray(project.tags) ? project.tags : [],
-    billable: Boolean(project.billable),
-    archived: Boolean(project.archived),
-    status: project.status !== undefined ? project.status : 0
-  };
-}
-
-function mapProjectToV2Payload(project: any): any {
-  if (!project) return project;
-  return {
-    name: project.name,
-    description: project.description || '',
-    due_date: project.dueDate || project.due_date || null,
-    contact_id: project.contactId || project.contact_id || null
-  };
-}
-
-function mapProjectUpdateToV2Payload(project: any): any {
-  if (!project) return project;
-  const payload: any = {
-    name: project.name
-  };
-  if (project.description !== undefined) payload.description = project.description;
-  if (project.dueDate !== undefined || project.due_date !== undefined) {
-    payload.due_date = project.dueDate || project.due_date || null;
-  }
-  if (project.startDate !== undefined || project.start_date !== undefined) {
-    payload.start_date = project.startDate || project.start_date || null;
-  }
-  if (project.contactId !== undefined || project.contact_id !== undefined) {
-    payload.contact_id = project.contactId || project.contact_id || null;
-  }
-  if (project.status !== undefined) payload.status = Number(project.status);
-  if (project.billable !== undefined) payload.billable = Boolean(project.billable);
-  if (Array.isArray(project.tags)) payload.tags = project.tags;
-  if (project.allowNotifications !== undefined) payload.allow_notifications = project.allowNotifications;
-  if (Array.isArray(project.lists)) payload.lists = project.lists;
-  return payload;
-}
-
-function mapTaskToV1(task: any): any {
-  if (!task) return task;
-  return {
-    ...task,
-    projectId: task.project_id || task.projectId,
-    listId: task.list_id || task.listId,
-    dueDate: task.due_date || task.dueDate,
-    startDate: task.start_date || task.startDate,
-    assignedTo: Array.isArray(task.assigned_to) ? task.assigned_to : (task.assignedTo || []),
-    storyPoints: task.story_points !== undefined ? task.story_points : task.storyPoints,
-    updatedAt: task.updated_at || task.updatedAt,
-    createdAt: task.created_at || task.createdAt,
-    priority: task.priority !== undefined ? Number(task.priority) : 0,
-    status: task.status || 'todo',
-    comments: Array.isArray(task.comments) ? task.comments : []
-  };
-}
-
-function mapTaskToV2Payload(task: any): any {
-  if (!task) return task;
-  return {
-    project_id: task.projectId || task.project_id,
-    name: task.name,
-    description: task.description || '',
-    due_date: task.dueDate || task.due_date || null,
-    priority: task.priority !== undefined ? Number(task.priority) : 0,
-    status: task.status || 'todo',
-    assigned_to: Array.isArray(task.assignedTo || task.assigned_to) ? (task.assignedTo || task.assigned_to) : []
-  };
-}
-
-function mapTaskUpdateToV2Payload(task: any): any {
-  if (!task) return task;
-  const payload: any = {};
-  if (task.name !== undefined) payload.name = task.name;
-  if (task.description !== undefined) payload.description = task.description;
-  if (task.due_date !== undefined || task.dueDate !== undefined) {
-    payload.due_date = task.dueDate !== undefined ? task.dueDate : task.due_date;
-  }
-  if (task.priority !== undefined) {
-    payload.priority = Number(task.priority);
-  }
-  if (task.status !== undefined) {
-    payload.status = task.status;
-  }
-  if (task.assignedTo !== undefined || task.assigned_to !== undefined) {
-    payload.assigned_to = Array.isArray(task.assignedTo) ? task.assignedTo : (task.assigned_to || []);
-  }
-  // NOTE: Do NOT include project_id when updating; Holded v2 ignores priority and other task edits if project_id is sent
-  return payload;
-}
-
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function mapTimeTrackingToV2Payload(data: any): any {
-  if (!data) return data;
-  return {
-    duration: data.duration,
-    user_id: data.userId || data.user_id,
-    description: data.desc || data.description,
-    task_id: data.taskId || data.task_id,
-    cost_per_hour: data.costHour !== undefined ? String(data.costHour) : (data.cost_per_hour || "0"),
-    date: data.date || getLocalTodayIso(),
-    category: data.category
-  };
-}
-
 const mapFunnelStage = (stage: any) => ({
   ...stage,
   stageId: stage.id || stage.stageId,
@@ -260,20 +71,83 @@ const mapFunnelStage = (stage: any) => ({
 
 const mapFunnel = (funnel: any) => ({
   ...funnel,
-  stages: Array.isArray(funnel.stages) ? funnel.stages.map(mapFunnelStage) : []
+  stages: Array.isArray(funnel.stages) ? funnel.stages.map(mapFunnelStage) : [],
+  members: Array.isArray(funnel.members) ? funnel.members : [],
+  lostReasons: Array.isArray(funnel.lost_reasons) ? funnel.lost_reasons : [],
+  rottingDays: funnel.rotting_days ?? null,
+  archivedAt: funnel.archived_at ?? null,
+  customFields: Array.isArray(funnel.custom_fields) ? funnel.custom_fields : []
 });
+
+// CRM v2 (Oportunidades v2) -> forma interna que usa la vista ("lead"; status 0 abierta, 1 ganada, 2 perdida)
+function mapDealToLead(d: any): any {
+  if (!d) return d;
+  const status = d.status === 'won' ? 1 : d.status === 'lost' ? 2 : 0;
+  const company = d.company || null;
+  const person = d.person || null;
+  return {
+    id: d.id,
+    name: d.name,
+    funnelId: d.funnel_id,
+    stageId: d.stage_id,
+    status,
+    value: Number(d.amount) || 0,
+    currency: d.currency || 'EUR',
+    dueDate: d.expected_close_date || null,
+    contactId: (company && company.id) || (person && person.id) || null,
+    contactName: (company && company.name) || (person && person.name) || '',
+    companyId: company ? company.id : null,
+    companyName: company ? company.name : '',
+    personId: person ? person.id : null,
+    personName: person ? person.name : '',
+    userId: d.owner ? d.owner.id : null,
+    ownerName: d.owner ? d.owner.name : '',
+    tags: Array.isArray(d.tags) ? d.tags : [],
+    hot: Boolean(d.hot),
+    probability: d.probability ?? null,
+    lostReasonId: d.lost_reason_id ?? null,
+    lostNote: d.lost_note ?? null,
+    closedAt: d.closed_at ?? null,
+    createdAt: d.created_at,
+    stageEnteredAt: d.stage_entered_at,
+    isRotting: Boolean(d.is_rotting),
+    customFields: d.custom_fields && !Array.isArray(d.custom_fields) ? d.custom_fields : {},
+    ownCustomFields: Array.isArray(d.own_custom_fields) ? d.own_custom_fields : []
+  };
+}
+
+// Formulario interno -> cuerpo de la API (solo envía lo definido)
+function mapLeadToDealPayload(l: any): any {
+  const p: any = {};
+  if (l.name !== undefined) p.name = l.name;
+  if (l.funnelId !== undefined) p.funnel_id = l.funnelId;
+  if (l.stageId !== undefined) p.stage_id = l.stageId;
+  if (l.value !== undefined && l.value !== '') p.amount = String(Number(l.value) || 0);
+  if (l.currency !== undefined) p.currency = l.currency;
+  if (l.dueDate !== undefined) p.expected_close_date = l.dueDate ? String(l.dueDate).slice(0, 10) : null;
+  if (l.ownerId !== undefined) p.owner_id = l.ownerId || null;
+  if (l.companyId !== undefined) p.company_id = l.companyId || null;
+  if (l.personId !== undefined) p.person_id = l.personId || null;
+  if (l.tags !== undefined) p.tags = l.tags;
+  if (l.hot !== undefined) p.hot = Boolean(l.hot);
+  if (l.probability !== undefined) p.probability = l.probability === '' || l.probability === null ? null : Number(l.probability);
+  return p;
+}
 
 // --- CORE FETCH FUNCTION ---
 
-export async function fetchHolded(url: string, apiKey: string, options: RequestInit = {}): Promise<any> {
+// El parámetro `_session` se conserva por compatibilidad con los servicios existentes;
+// ya NO es una clave de Holded: la autenticación la gestiona el gateway.
+export async function fetchHolded(url: string, _session: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers);
-  // Set both v1 and v2 auth headers to ensure maximum compatibility with the API and proxy
-  headers.set('key', apiKey);
-  headers.set('Authorization', `Bearer ${apiKey}`);
   headers.set('Accept', 'application/json');
+  // Solo en desarrollo local (servidor con DEV_AUTH_EMAIL); en producción lo ignora el servidor.
+  if (!isExtension) headers.set('Authorization', 'Bearer dev');
   if (options.method && options.method !== 'GET' && !headers.has('Content-Type')) {
      headers.set('Content-Type', 'application/json');
   }
+
+  const isRead = !options.method || options.method === 'GET';
 
   // Route fetch via background in Chrome Extension context to avoid CORS
   const chrome = (window as any).chrome;
@@ -285,8 +159,8 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
 
     return new Promise((resolve, reject) => {
       chrome.runtime.sendMessage({
-        action: 'fetchHolded',
-        url,
+        action: 'gatewayFetch',
+        path: url,
         options: {
           method: options.method || 'GET',
           headers: headersObj,
@@ -303,8 +177,12 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
           return;
         }
 
+        // Solo los rechazos del propio gateway cierran la sesión, no los permisos que deniegue Holded
+        if (response.status === 401 || response.status === 403 && /Tu dominio no tiene acceso|no está dado de alta como empleado/.test(response.text || '')) {
+          window.dispatchEvent(new CustomEvent('segurnube:auth-expired'));
+        }
         if (!response.ok) {
-          if (response.status === 404) {
+          if (response.status === 404 && isRead) {
             resolve([]); // Return empty array on 404 for compatibility
             return;
           }
@@ -318,7 +196,7 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
           } catch(e) {}
           if (typeof errMsg === 'string' && (errMsg.includes('<html') || errMsg.includes('<!DOCTYPE'))) {
             errMsg = response.status === 403 
-              ? 'Acceso denegado (403 Forbidden). El Token API no tiene permisos o es inválido.'
+              ? 'Acceso denegado (403 Forbidden). No tienes permisos para esta operación.'
               : `Error HTTP ${response.status}`;
           }
           reject(new Error(`Holded API Error ${response.status}: ${errMsg || response.statusText}`));
@@ -350,7 +228,7 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
   });
 
   if (!response.ok) {
-    if (response.status === 404) return []; // Some Holded endpoints return 404 when empty
+    if (response.status === 404 && isRead) return []; // Some Holded endpoints return 404 when empty
     const errText = await response.text();
     let errMsg = errText || '';
     try {
@@ -362,7 +240,7 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
     } catch(e) {}
     if (typeof errMsg === 'string' && (errMsg.includes('<html') || errMsg.includes('<!DOCTYPE'))) {
       errMsg = response.status === 403 
-        ? 'Acceso denegado (403 Forbidden). El Token API no tiene permisos o es inválido.'
+        ? 'Acceso denegado (403 Forbidden). No tienes permisos para esta operación.'
         : `Error HTTP ${response.status}`;
     }
     throw new Error(`Holded API Error ${response.status}: ${errMsg || response.statusText}`);
@@ -384,54 +262,6 @@ export async function fetchHolded(url: string, apiKey: string, options: RequestI
 
 // --- SERVICES ---
 
-let cachedEmployees: any[] | null = null;
-let cachedEmployeesTimestamp = 0;
-
-export const teamService = {
-  getEmployees: async (apiKey: string, forceRefresh = false) => {
-    if (!forceRefresh && cachedEmployees && Date.now() - cachedEmployeesTimestamp < 300000) {
-      return cachedEmployees;
-    }
-
-    let allItems: any[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 4;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/employees?limit=100`;
-      if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (items.length < 100 || !res?.has_more || !res?.cursor || res.cursor === cursor) {
-        hasMore = false;
-      } else {
-        cursor = res.cursor;
-        pageCount++;
-      }
-    }
-
-    const mapped = allItems.map((emp: any) => ({
-      ...emp,
-      employeeId: emp.id,
-      rawHoldedUserId: emp.holded_user_id || emp.holdedUserId || null,
-      holdedUserId: emp.holded_user_id || emp.holdedUserId || emp.id,
-      firstName: emp.name || emp.firstName,
-      lastName: emp.last_name || emp.lastName,
-      fullName: emp.full_name || emp.fullName || `${emp.name || ''} ${emp.last_name || ''}`.trim(),
-      email: emp.email,
-      mainEmail: emp.email || emp.mainEmail
-    }));
-
-    cachedEmployees = mapped;
-    cachedEmployeesTimestamp = Date.now();
-    return mapped;
-  }
-};
-
 export const contactsService = {
   getContacts: async (apiKey: string, params?: { 
     phone?: string; 
@@ -445,8 +275,8 @@ export const contactsService = {
   }) => {
     // Default: fetch single page of 100 contacts unless fetchAll is explicitly true
     if (params?.fetchAll !== true) {
-      let url = `${BASE_URL}/v2/contacts?limit=${params?.limit || 100}`;
-      const searchParams = new URLSearchParams();
+      let url = `${BASE_URL}/v2/contacts`;
+      const searchParams = new URLSearchParams({ limit: '100' });
       if (params?.phone) searchParams.set('phone', params.phone);
       if (params?.mobile) searchParams.set('mobile', params.mobile);
       if (params?.email) searchParams.set('email', params.email);
@@ -578,6 +408,17 @@ export const contactsService = {
     (items as any).hasMore = false;
     return items;
   },
+  // El filtro `email` de Holded es por coincidencia exacta. Se vuelve a comprobar aquí para no
+  // atribuir al correo un contacto ajeno si la API ignorase el filtro.
+  findByEmail: async (apiKey: string, email: string): Promise<any[]> => {
+    const wanted = email.trim().toLowerCase();
+    const res = await fetchHolded(`${BASE_URL}/v2/contacts?limit=20&email=${encodeURIComponent(wanted)}`, apiKey);
+    const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items
+      .filter(c => [c.email, ...(Array.isArray(c.extra_emails) ? c.extra_emails : [])]
+        .some(e => String(e?.email ?? e ?? '').trim().toLowerCase() === wanted))
+      .map(mapContactToV1);
+  },
   createContact: async (apiKey: string, contact: any) => {
     return fetchHolded(`${BASE_URL}/v2/contacts`, apiKey, {
       method: 'POST',
@@ -586,469 +427,161 @@ export const contactsService = {
   }
 };
 
+export interface Page<T> { items: T[]; cursor: string | null; }
+interface Ref { id: string; name: string; }
+export interface DealNote { id: string; body: string; author: Ref; pinned: boolean; created_at: string; updated_at: string | null; }
+export interface DealActivityInput {
+  title: string;
+  start_date_time: string;
+  end_date_time: string | null;
+  all_day: boolean;
+  type_key: string | null;
+  owner_id: string | null;
+  contact_id: string | null;
+  location: string | null;
+  notes: string | null;
+}
+export interface DealActivity extends Omit<DealActivityInput, 'owner_id' | 'contact_id'> {
+  id: string;
+  status: 'pending' | 'done';
+  owner: Ref | null;
+  contact: Ref | null;
+}
+
+const dealUrl = (dealId: string) => `${BASE_URL}/v2/crm/deals/${dealId}`;
+const pageQuery = (cursor?: string) => `limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+const toPage = (res: any): Page<any> => ({ items: res?.items || [], cursor: res?.has_more ? res.cursor || null : null });
+
 export const crmService = {
+  // ---- Embudos v2 (1 llamada; el gateway los cachea 30 min) ----
   getFunnels: async (apiKey: string) => {
-    const res = await fetchHolded(`${BASE_URL}/v2/funnels`, apiKey);
+    const res = await fetchHolded(`${BASE_URL}/v2/crm/funnels`, apiKey);
     const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
     return items.map(mapFunnel);
   },
-  getLeads: async (apiKey: string) => {
-    let allItems: any[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 20; // Upper limit safeguard (up to 2000 leads)
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/leads?limit=100`;
-      if (cursor) {
-        url += `&cursor=${encodeURIComponent(cursor)}`;
-      }
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (res && res.has_more && res.cursor) {
-        cursor = res.cursor;
-        pageCount++;
-      } else {
-        hasMore = false;
-      }
-    }
-
-    return allItems.map(mapLeadToV1);
-  },
-  createLead: async (apiKey: string, lead: any) => {
-    return fetchHolded(`${BASE_URL}/v2/leads`, apiKey, {
-      method: 'POST',
-      body: JSON.stringify(mapLeadToV2Payload(lead))
-    });
-  },
-  updateLead: async (apiKey: string, leadId: string, lead: any) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapLeadToV2Payload(lead))
-    });
-  },
-  updateLeadStage: async (apiKey: string, leadId: string, stageId: string) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}/stage`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify({ stage_id: stageId })
-    });
-  },
-  deleteLead: async (apiKey: string, leadId: string) => {
-    return fetchHolded(`${BASE_URL}/v2/leads/${leadId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
-  getActivities: async (apiKey: string, leadId: string) => {
-    try {
-      // API v2 uses the /events endpoint for CRM activities, which can be linked to a lead_id
-      const res = await fetchHolded(`${BASE_URL}/v2/events?limit=100`, apiKey);
-      const allEvents = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      // Filter by leadId since /events might return all events if query param is ignored
-      const leadEvents = allEvents.filter((e: any) => e.lead_id === leadId || e.leadId === leadId);
-      
-      const getUnixSec = (val: any) => {
-        if (!val) return Math.floor(Date.now() / 1000);
-        const d = new Date(val);
-        return !isNaN(d.getTime()) ? Math.floor(d.getTime() / 1000) : Math.floor(Date.now() / 1000);
-      };
-
-      const mappedEvents = leadEvents.map((e: any) => ({
-        id: e.id,
-        name: e.name || 'Actividad',
-        desc: e.description || e.desc,
-        kind: e.kind || 'evento',
-        startDate: getUnixSec(e.start_date || e.date || e.created_at),
-        status: e.status || 0
-      }));
-      
-      return mappedEvents.sort((a: any, b: any) => b.startDate - a.startDate);
-    } catch (e) {
-      console.error("Error getting activities from v2", e);
-      return [];
-    }
-  },
-  createActivity: async (apiKey: string, activity: any) => {
-    const leadId = activity.leadId;
-    if (!leadId) throw new Error("leadId is required to create an activity");
-    
-    const kindMap: Record<string, string> = {
-      llamada: 'call',
-      reunion: 'meeting',
-      email: 'email',
-      vuelo: 'flight',
-      comida: 'lunch',
-      tarea: 'task',
-      nota: 'note'
-    };
-    
-    const holdedKind = kindMap[activity.kind] || 'meeting';
-    
-    const startIso = activity.startDate 
-      ? new Date(activity.startDate * 1000).toISOString()
-      : new Date().toISOString();
-      
-    const endIso = activity.duration && activity.startDate
-      ? new Date((activity.startDate + activity.duration) * 1000).toISOString()
-      : new Date(Date.now() + 3600000).toISOString();
-
-    return fetchHolded(`${BASE_URL}/v2/events`, apiKey, {
+  getFunnel: async (apiKey: string, funnelId: string) =>
+    mapFunnel(await fetchHolded(`${BASE_URL}/v2/crm/funnels/${funnelId}`, apiKey)),
+  createFunnel: async (apiKey: string, f: { name: string; stages: any[]; memberIds?: string[] }) =>
+    fetchHolded(`${BASE_URL}/v2/crm/funnels`, apiKey, {
       method: 'POST',
       body: JSON.stringify({
-        name: activity.name || 'Actividad',
-        description: activity.desc || '',
-        kind: holdedKind,
-        start_date: startIso,
-        end_date: endIso,
-        lead_id: leadId,
-        status: activity.status || 0
+        name: f.name,
+        stages: f.stages.map(s => ({ id: s.id || null, name: s.name, probability: Number(s.probability) || 0, description: s.description || '' })),
+        ...(f.memberIds ? { member_ids: f.memberIds } : {})
       })
-    });
-  }
-};
+    }),
+  updateFunnel: async (apiKey: string, funnelId: string, f: { name?: string; stages?: any[]; memberIds?: string[]; rottingDays?: number | null }) =>
+    fetchHolded(`${BASE_URL}/v2/crm/funnels/${funnelId}`, apiKey, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(f.name !== undefined ? { name: f.name } : {}),
+        ...(f.stages ? { stages: f.stages.map(s => ({ id: s.id || null, name: s.name, probability: Number(s.probability) || 0, description: s.description || '' })) } : {}),
+        ...(f.memberIds ? { member_ids: f.memberIds } : {}),
+        ...(f.rottingDays !== undefined ? { rotting_days: f.rottingDays } : {})
+      })
+    }),
+  deleteFunnel: async (apiKey: string, funnelId: string, reassignToFunnelId?: string) =>
+    fetchHolded(
+      `${BASE_URL}/v2/crm/funnels/${funnelId}${reassignToFunnelId ? `?reassign_to_funnel_id=${encodeURIComponent(reassignToFunnelId)}` : ''}`,
+      apiKey,
+      { method: 'DELETE' }
+    ),
 
-export const projectsService = {
-  getProjects: async (apiKey: string, status?: string, cursor?: string, limit: number = 100) => {
-    if (cursor) {
-      let url = `${BASE_URL}/v2/projects?limit=${limit}`;
-      if (status && status !== 'all') {
-        url += `&status=${encodeURIComponent(status)}`;
-      }
-      url += `&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map(mapProjectToV1);
+  // ---- Oportunidades v2 ----
+  // Una página = 1 llamada (máx. 100). Por defecto solo las abiertas (lo que se trabaja a diario);
+  // ganadas/perdidas se piden aparte y con tope de páginas (las más recientes primero).
+  getLeads: async (
+    apiKey: string,
+    opts: { status?: 'open' | 'won' | 'lost'; funnelId?: string; ownerId?: string; stageId?: string; search?: string; maxPages?: number } = {}
+  ) => {
+    const maxPages = opts.maxPages ?? 5;
+    const out: any[] = [];
+    const seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      const q = new URLSearchParams({ limit: '100' });
+      q.set('status', opts.status || 'open');
+      if (opts.funnelId) q.set('funnel_id', opts.funnelId);
+      if (opts.ownerId) q.set('owner_id', opts.ownerId);
+      if (opts.stageId) q.set('stage_id', opts.stageId);
+      if (opts.search) q.set('search', opts.search);
+      if (cursor) q.set('cursor', cursor);
+      const res: any = await fetchHolded(`${BASE_URL}/v2/crm/deals?${q}`, apiKey);
+      const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+      let added = 0;
+      for (const d of items) if (d.id && !seen.has(d.id)) { seen.add(d.id); out.push(d); added++; }
+      if (!added || !res?.has_more || !res?.cursor || res.cursor === cursor) break;
+      cursor = res.cursor;
     }
-
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/projects?limit=${limit}`;
-      if (status && status !== 'all') {
-        url += `&status=${encodeURIComponent(status)}`;
-      }
-      if (nextCursor) {
-        url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      }
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
-      }
-
-      // If no new items found or fewer items than limit, stop immediately (prevents Holded infinite cursor loop bug)
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
-    }
-
-    return allItems.map(mapProjectToV1);
+    return out.map(mapDealToLead);
   },
-  getProject: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    const res = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey);
-    return mapProjectToV1(res);
+  getLead: async (apiKey: string, dealId: string) =>
+    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey)),
+  // Oportunidades en las que el contacto es la persona o la empresa, en cualquier embudo y estado (1 llamada).
+  getLeadsByContact: async (apiKey: string, contactId: string): Promise<any[]> => {
+    const res = await fetchHolded(`${BASE_URL}/v2/crm/deals?limit=100&contact_id=${encodeURIComponent(contactId)}`, apiKey);
+    const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items.map(mapDealToLead);
   },
-  getProjectSummary: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/summary`, apiKey);
-  },
-  createProject: async (apiKey: string, project: any) => {
-    return fetchHolded(`${BASE_URL}/v2/projects`, apiKey, {
+  // Holded solo devuelve el id de la oportunidad creada: se lee después para tener todos sus datos.
+  createLead: async (apiKey: string, lead: any) => {
+    const payload = mapLeadToDealPayload(lead);
+    const created = await fetchHolded(`${BASE_URL}/v2/crm/deals`, apiKey, {
       method: 'POST',
-      body: JSON.stringify(mapProjectToV2Payload(project))
-    });
-  },
-  updateProject: async (apiKey: string, projectId: string, project: any) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapProjectUpdateToV2Payload(project))
-    });
-  },
-  deleteProject: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
-  getProjectStatuses: async (apiKey: string, projectId: string) => {
-    try {
-      const proj = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey);
-      if (proj && Array.isArray(proj.lists)) {
-        return proj.lists.map((list: any) => ({
-          id: list.id || list.key,
-          statusId: list.id || list.key,
-          name: list.name,
-          type: list.completed ? 2 : 1
-        }));
-      }
-    } catch (e) {
-      console.warn("Could not load project statuses from v2 project detail", e);
-    }
-    
-    return [
-      { id: "0", name: "Por hacer", type: 0 },
-      { id: "1", name: "En progreso", type: 1 },
-      { id: "2", name: "Completado", type: 2 }
-    ];
-  },
-  getTasks: async (apiKey: string, cursor?: string, limit: number = 100) => {
-    if (cursor) {
-      let url = `${BASE_URL}/v2/tasks?limit=${limit}&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map(mapTaskToV1);
-    }
-
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/tasks?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
-      }
-
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
-    }
-
-    return allItems.map(mapTaskToV1);
-  },
-  getTask: async (apiKey: string, taskId: string) => {
-    if (!taskId) throw new Error("taskId is required");
-    const res = await fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey);
-    return mapTaskToV1(res);
-  },
-  createTask: async (apiKey: string, task: any) => {
-    return fetchHolded(`${BASE_URL}/v2/tasks`, apiKey, {
-      method: 'POST',
-      body: JSON.stringify(mapTaskToV2Payload(task))
-    });
-  },
-  updateTask: async (apiKey: string, taskId: string, task: any) => {
-    if (!taskId) throw new Error("taskId is required");
-    return fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapTaskUpdateToV2Payload(task))
-    });
-  },
-  deleteTask: async (apiKey: string, taskId: string) => {
-    if (!taskId) throw new Error("taskId is required");
-    return fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
-  addTimeTracking: async (apiKey: string, projectId: string, data: any) => {
-    if (!projectId) throw new Error("projectId is required for addTimeTracking");
-    const payload = mapTimeTrackingToV2Payload(data);
-    const res = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times`, apiKey, {
-      method: "POST",
       body: JSON.stringify(payload)
     });
-
-    // Holded API v2 returns 201 { id: "" } without saving if user_id is a Team Employee ID
-    // instead of a Holded Account/Project User ID. Detect and resolve automatically.
-    if (!res || !res.id || String(res.id).trim() === '') {
-      try {
-        const [proj, empsRes] = await Promise.all([
-          fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey).catch(() => null),
-          fetchHolded(`${BASE_URL}/v2/employees?limit=100`, apiKey).catch(() => null)
-        ]);
-
-        const emps = empsRes && empsRes.items ? empsRes.items : (Array.isArray(empsRes) ? empsRes : []);
-        const matchedEmp = emps.find((e: any) => e.id === payload.user_id || e.holded_user_id === payload.user_id);
-
-        let fallbackUserId: string | null = null;
-        if (matchedEmp && matchedEmp.holded_user_id && matchedEmp.holded_user_id !== payload.user_id) {
-          fallbackUserId = matchedEmp.holded_user_id;
-        }
-
-        if (!fallbackUserId && proj && proj.users && typeof proj.users === 'object') {
-          const userIds = Object.keys(proj.users);
-          if (matchedEmp) {
-            const empNameLower = (matchedEmp.full_name || matchedEmp.name || '').toLowerCase().trim();
-            const matchingProjUid = userIds.find(uid => {
-              const pUserName = (proj.users[uid]?.name || '').toLowerCase().trim();
-              return pUserName && empNameLower && (pUserName.includes(empNameLower) || empNameLower.includes(pUserName));
-            });
-            if (matchingProjUid) fallbackUserId = matchingProjUid;
-          }
-          if (!fallbackUserId && userIds.length > 0) {
-            fallbackUserId = userIds[0];
-          }
-        }
-
-        if (fallbackUserId && fallbackUserId !== payload.user_id) {
-          const retryPayload = { ...payload, user_id: fallbackUserId };
-          const retryRes = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times`, apiKey, {
-            method: "POST",
-            body: JSON.stringify(retryPayload)
-          });
-          return { ...retryRes, resolvedUserId: fallbackUserId };
-        }
-      } catch (e) {
-        console.warn("Fallback user_id resolution for addTimeTracking failed:", e);
-      }
+    // fetchHolded convierte un 404 (embudo, responsable o contacto inexistente) en una lista vacía
+    if (!created?.id) throw new Error('Holded no encontró el embudo, el responsable o el contacto indicado');
+    const deal = await fetchHolded(`${BASE_URL}/v2/crm/deals/${created.id}`, apiKey).catch(() => null);
+    // Ya está creada: si falla la lectura se muestra lo enviado, sin dar error (evita duplicados al reintentar)
+    if (!deal?.id) {
+      const contact = { id: lead.companyId || lead.personId, name: lead.contactName };
+      return mapDealToLead({ ...payload, id: created.id, status: 'open', [lead.companyId ? 'company' : 'person']: contact });
     }
-
-    return { ...res, resolvedUserId: payload.user_id };
+    return mapDealToLead(deal);
   },
-  getProjectTimes: async (apiKey: string, projectId: string, cursor?: string, limit: number = 100) => {
-    if (!projectId) throw new Error("projectId is required for getProjectTimes");
-    if (cursor) {
-      let url = `${BASE_URL}/v2/projects/${projectId}/times?limit=${limit}&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map((t: any) => ({
-        ...t,
-        id: t.id,
-        duration: Number(t.duration) || 0,
-        taskId: t.task_id || t.taskId,
-        userId: t.user_id || t.userId,
-        userName: t.user_name || t.userName,
-        description: t.description || t.desc,
-        date: t.date,
-        costPerHour: t.cost_per_hour || t.costPerHour,
-        projectId: t.project_id || t.projectId || projectId
-      }));
-    }
+  updateLead: async (apiKey: string, dealId: string, lead: any) =>
+    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, {
+      method: 'PATCH',
+      body: JSON.stringify(mapLeadToDealPayload(lead))
+    })),
+  updateLeadStage: async (apiKey: string, dealId: string, stageId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/move`, apiKey, {
+      method: 'POST',
+      body: JSON.stringify({ stage_id: stageId })
+    }),
+  winLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/win`, apiKey, { method: 'POST', body: '{}' }),
+  loseLead: async (apiKey: string, dealId: string, reasonId?: string | null, note?: string | null) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/lose`, apiKey, {
+      method: 'POST',
+      body: JSON.stringify({ lost_reason_id: reasonId || null, lost_note: note || null })
+    }),
+  reopenLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/reopen`, apiKey, { method: 'POST', body: '{}' }),
+  deleteLead: async (apiKey: string, dealId: string) =>
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
 
-    let allItems: any[] = [];
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 10;
+  // ---- Notas de una oportunidad (las más recientes primero) ----
+  getNotes: async (apiKey: string, dealId: string, cursor?: string): Promise<Page<DealNote>> =>
+    toPage(await fetchHolded(`${dealUrl(dealId)}/notes?${pageQuery(cursor)}`, apiKey)),
+  addNote: async (apiKey: string, dealId: string, body: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes`, apiKey, { method: 'POST', body: JSON.stringify({ body }) }),
+  updateNote: async (apiKey: string, dealId: string, noteId: string, body: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes/${noteId}`, apiKey, { method: 'PUT', body: JSON.stringify({ body }) }),
+  deleteNote: async (apiKey: string, dealId: string, noteId: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes/${noteId}`, apiKey, { method: 'DELETE' }),
 
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/projects/${projectId}/times?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (res && res.has_more && res.cursor) {
-        nextCursor = res.cursor;
-        pageCount++;
-      } else {
-        hasMore = false;
-      }
-    }
-
-    return allItems.map((t: any) => ({
-      ...t,
-      id: t.id,
-      duration: Number(t.duration) || 0,
-      taskId: t.task_id || t.taskId,
-      userId: t.user_id || t.userId,
-      userName: t.user_name || t.userName,
-      description: t.description || t.desc,
-      date: t.date,
-      costPerHour: t.cost_per_hour || t.costPerHour,
-      projectId: t.project_id || t.projectId || projectId
-    }));
-  },
-  getProjectTime: async (apiKey: string, projectId: string, timeId: string) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey);
-  },
-  updateTimeTracking: async (apiKey: string, projectId: string, timeId: string, data: any) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey, {
-      method: "PUT",
-      body: JSON.stringify(mapTimeTrackingToV2Payload(data))
-    });
-  },
-  deleteTimeTracking: async (apiKey: string, projectId: string, timeId: string) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey, {
-      method: "DELETE"
-    });
-  },
-  getAllTimes: async (apiKey: string, cursor?: string, limit: number = 100) => {
-    let allItems: any[] = [];
-    const seenIds = new Set<string>();
-    let nextCursor: string | null = cursor || null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = cursor ? 1 : 5;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/project-times?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      
-      let newItemsFound = 0;
-      for (const item of items) {
-        if (item.id && !seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          allItems.push(item);
-          newItemsFound++;
-        }
-      }
-
-      if (items.length < limit || newItemsFound === 0 || !res?.has_more || !res?.cursor || res.cursor === nextCursor) {
-        hasMore = false;
-        break;
-      }
-
-      nextCursor = res.cursor;
-      pageCount++;
-    }
-
-    // Format the items to match the nested array shape expected by the frontend
-    return [
-      {
-        timeTracking: allItems.map((t: any) => ({
-          id: t.id,
-          duration: Number(t.duration) || 0,
-          taskId: t.task_id || t.taskId,
-          userId: t.user_id || t.userId,
-          userName: t.user_name || t.userName,
-          description: t.description || t.desc,
-          date: t.date,
-          costPerHour: t.cost_per_hour || t.costPerHour,
-          projectId: t.project_id || t.projectId
-        }))
-      }
-    ];
-  }
+  // ---- Actividades de una oportunidad (la clave necesita además el permiso «events») ----
+  getActivities: async (apiKey: string, dealId: string, cursor?: string): Promise<Page<DealActivity>> =>
+    toPage(await fetchHolded(`${dealUrl(dealId)}/activities?${pageQuery(cursor)}`, apiKey)),
+  addActivity: async (apiKey: string, dealId: string, activity: DealActivityInput) =>
+    fetchHolded(`${dealUrl(dealId)}/activities`, apiKey, { method: 'POST', body: JSON.stringify(activity) }),
+  // PUT sustituye la actividad entera: hay que enviar también los campos que no cambian.
+  updateActivity: async (apiKey: string, dealId: string, activityId: string, activity: DealActivityInput) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}`, apiKey, { method: 'PUT', body: JSON.stringify(activity) }),
+  setActivityDone: async (apiKey: string, dealId: string, activityId: string, done: boolean) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}/status`, apiKey, { method: 'PATCH', body: JSON.stringify({ done }) }),
+  deleteActivity: async (apiKey: string, dealId: string, activityId: string) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}`, apiKey, { method: 'DELETE' })
 };

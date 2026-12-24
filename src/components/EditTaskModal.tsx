@@ -24,6 +24,9 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
   // El índice compartido de tareas no incluye la descripción: se pide la tarea completa
   // (1 llamada) para no sobrescribirla con un texto vacío al guardar.
   const [fullLoaded, setFullLoaded] = useState(task.description !== undefined);
+  // Descripción tal y como se cargó: solo se envía a Holded si el usuario la cambia, para no
+  // borrarla si la carga falla ni perder su formato HTML al guardar otros campos.
+  const [loadedDescription, setLoadedDescription] = useState(stripHtml(task.description || ''));
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -32,8 +35,12 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
   useEffect(() => {
     if (fullLoaded || !holdedApiKey || !task.id) return;
     projectsService.getTask(holdedApiKey, task.id)
-      .then((t: any) => setFormData(f => ({ ...f, description: stripHtml(t?.description || '') })))
-      .catch(() => setError('No se pudo cargar la descripción; no se modificará al guardar.'))
+      .then((t: any) => {
+        const description = stripHtml(t?.description || '');
+        setLoadedDescription(description);
+        setFormData(f => ({ ...f, description }));
+      })
+      .catch(() => setError('No se pudo cargar la descripción; no se modificará al guardar salvo que escribas una nueva.'))
       .finally(() => setFullLoaded(true));
   }, []);
 
@@ -48,10 +55,13 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
     if (!fullLoaded) { setError('Espera a que termine de cargar la tarea'); return; }
     setSaving(true);
     setError(null);
+    const descriptionChange = formData.description !== loadedDescription
+      ? { description: formData.description.trim() }
+      : {};
     try {
       await projectsService.updateTask(holdedApiKey, task.id, {
         name: formData.name.trim(),
-        description: formData.description.trim(),
+        ...descriptionChange,
         due_date: formData.dueDate || null,
         priority: formData.priority,
         status: formData.status,
@@ -61,7 +71,7 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
       onUpdated({
         id: task.id,
         name: formData.name.trim(),
-        description: formData.description.trim(),
+        ...descriptionChange,
         dueDate: formData.dueDate || null,
         priority: formData.priority,
         status: formData.status

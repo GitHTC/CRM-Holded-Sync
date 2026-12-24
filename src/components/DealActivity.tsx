@@ -60,15 +60,14 @@ function useDealList<T extends { id: string }>(load: (cursor?: string) => Promis
 const iconBtn = 'p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-40';
 
 function Notes({ dealId }: { dealId: string }) {
-  const { holdedApiKey, profile } = useAppContext();
+  const { holdedApiKey } = useAppContext();
   const { items, error, busy, run, more } = useDealList<DealNote>(c => crmService.getNotes(holdedApiKey, dealId, c), dealId);
   const [text, setText] = useState('');
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
 
   const add = async () => {
-    // Holded pone como autor al titular de la clave: se firma para saber quién la ha escrito
-    const body = profile?.name ? `${text.trim()}\n— ${profile.name}` : text.trim();
-    if (await run(() => crmService.addNote(holdedApiKey, dealId, body))) setText('');
+    // Si hace falta firmarla con el nombre de quien escribe, lo hace el gateway
+    if (await run(() => crmService.addNote(holdedApiKey, dealId, text.trim()))) setText('');
   };
   const saveEdit = async () => {
     if (editing && await run(() => crmService.updateNote(holdedApiKey, dealId, editing.id, editing.text.trim()))) setEditing(null);
@@ -79,8 +78,7 @@ function Notes({ dealId }: { dealId: string }) {
       {error && <ErrorBox>{error}</ErrorBox>}
       <div className="space-y-2">
         <textarea value={text} onChange={e => setText(e.target.value)} maxLength={19000} placeholder="Escribe una nota…" aria-label="Nueva nota" className={`${inputCls} min-h-[60px]`} />
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-[11px] text-gray-400">Se firma con tu nombre, porque Holded la registra a nombre del titular de la cuenta.</p>
+        <div className="flex justify-end">
           <button type="button" onClick={add} disabled={busy || !text.trim()} className="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold disabled:opacity-40">Añadir nota</button>
         </div>
       </div>

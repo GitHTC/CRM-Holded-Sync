@@ -57,7 +57,7 @@ Requisitos y límites de Holded:
 - La clave solo ve los **proyectos visibles para toda la cuenta**, no los privados.
 - El tiempo se registra en proyectos con el **módulo de tiempo** activado y de los que la persona sea miembro. Entra directamente en revisión (o aprobado, si el proyecto no revisa tiempos).
 - Cada usuario solo puede registrar, editar y borrar **su propio** tiempo; lo comprueba el gateway.
-- Holded pone como autor de las notas al titular de la clave; la extensión las firma con el nombre de quien las escribe.
+- Holded registra como **autor** de cada cambio al titular de la clave, y su API no permite indicar otro. Con la variable opcional `HOLDED_USER_KEYS` (JSON `{"correo": "clave"}`, como secreto) cada persona escribe con su propia clave, creada desde su usuario de Holded y con los mismos permisos de escritura. Quien no tenga clave propia usa la general, y el gateway añade su nombre al texto de las notas y actividades que crea.
 - La API no permite cambiar la descripción ni las etiquetas de un proyecto, escribir comentarios en tareas ni volver a activar los módulos de trabajo y tiempo.
 
 El gateway sigue aceptando las rutas de la API anterior porque las usa la versión 3.0.0 de la extensión. **Hay que desplegar el gateway antes de publicar la extensión.**

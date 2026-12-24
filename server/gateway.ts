@@ -116,8 +116,42 @@ function holdedErrorMessage(status: number, text: string, path: string): string 
 
 // --- Holded (con la clave del servidor) ---
 
-function holdedHeaders(): Record<string, string> {
-  const k = env.holdedKey();
+/**
+ * Claves personales opcionales (HOLDED_USER_KEYS, JSON {"correo": "clave"}).
+ * Holded firma cada cambio con el titular de la clave y no permite indicar otro autor:
+ * quien tiene clave propia figura como autor de lo que hace; el resto usa la general.
+ */
+let userKeysCache: { raw: string; keys: Map<string, string> } | null = null;
+function personalKey(email: string | undefined): string | null {
+  const raw = (process.env.HOLDED_USER_KEYS || '').trim();
+  if (userKeysCache?.raw !== raw) {
+    const keys = new Map<string, string>();
+    try {
+      for (const [mail, key] of Object.entries(raw ? JSON.parse(raw) : {})) {
+        if (typeof key === 'string' && key.trim()) keys.set(mail.trim().toLowerCase(), key.trim());
+      }
+    } catch {
+      // Sin detalles del error: podrían incluir parte de una clave
+      console.error('[gateway] HOLDED_USER_KEYS no es un JSON válido; se usa la clave general');
+    }
+    userKeysCache = { raw, keys };
+  }
+  return (email && userKeysCache!.keys.get(email.toLowerCase())) || null;
+}
+
+/** Sin clave personal, Holded pondría como autor al titular de la general: se deja escrito quién ha sido. */
+function signBody(path: string, body: any, name: string): any {
+  if (!name || !body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const field = /^\/v2\/crm\/deals\/[\w-]+\/notes$/.test(path) ? 'body'
+    : /^\/v2\/crm\/deals\/[\w-]+\/activities$/.test(path) ? 'notes' : null;
+  if (!field) return body;
+  const text = typeof body[field] === 'string' ? body[field] : '';
+  const signed = field === 'body' ? `${text}\n— ${name}` : `${text ? `${text}\n` : ''}Creada por ${name}`;
+  return signed.length > 20_000 ? body : { ...body, [field]: signed };
+}
+
+function holdedHeaders(key?: string | null): Record<string, string> {
+  const k = key || env.holdedKey();
   if (!k) throw new HttpError(500, 'HOLDED_API_KEY no configurada en el servidor');
   return {
     key: k,
@@ -385,6 +419,7 @@ async function syncCachesV2(method: string, path: string, body: any, responseTex
 let lastForced = 0; // el botón "Actualizar" solo fuerza una recarga completa cada 10 min
 
 
+const employeeName = (e: any) => String(e.full_name || e.fullName || `${e.name || ''} ${e.last_name || ''}`.trim());
 const holdedUserId = (e: any) => String(e.holded_user_id || e.holdedUserId || e.id);
 
 interface AuthedRequest extends Request {
@@ -422,7 +457,7 @@ export function createGateway(): Router {
     const e = req.employee;
     res.json({
       email: req.userEmail,
-      name: e.full_name || e.fullName || `${e.name || ''} ${e.last_name || ''}`.trim(),
+      name: employeeName(e),
       employeeId: e.id,
       holdedUserId: holdedUserId(e),
     });
@@ -580,23 +615,26 @@ export function createGateway(): Router {
       if (isGet && /^\/v2\/(project-times|crm\/deals)$/.test(path) && !(Number(query.get('limit')) > 0)) {
         query.set('limit', '100');
       }
+      // Solo las escrituras usan la clave personal: las lecturas comparten caché y permisos.
+      const ownKey = isWrite ? personalKey(req.userEmail) : null;
+      const outBody = req.method === 'POST' && !ownKey ? signBody(path, req.body, employeeName(req.employee)) : req.body;
       const finalQs = isGet ? `?${query.toString()}` : qs;
       const upstream = await fetch(`${HOLDED_BASE}${path}${finalQs === '?' ? '' : finalQs}`, {
         method: req.method,
         headers: {
-          ...holdedHeaders(),
+          ...holdedHeaders(ownKey),
           ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
         },
-        body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
+        body: hasBody ? JSON.stringify(outBody ?? {}) : undefined,
       });
       const text = await upstream.text();
 
       // Un 401 de Holded es un problema de la clave del servidor, no de la sesión del usuario:
       // si se reenviara tal cual, la extensión cerraría la sesión.
       if (upstream.status === 401) {
-        console.error('[gateway] Holded rechaza HOLDED_API_KEY (401)');
+        console.error(`[gateway] Holded rechaza ${ownKey ? 'una clave personal' : 'HOLDED_API_KEY'} (401)`);
         return res.status(502).json({
-          message: 'Holded ha rechazado la clave del servidor. Avisa al administrador; tu sesión sigue activa.',
+          message: ownKey ? 'Holded ha rechazado tu clave personal. Avisa al administrador; tu sesión sigue activa.' : 'Holded ha rechazado la clave del servidor. Avisa al administrador; tu sesión sigue activa.',
         });
       }
 

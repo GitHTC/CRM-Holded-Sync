@@ -29,7 +29,7 @@ interface DailyHoursModalProps {
   employees?: any[];
   currentUserId: string | null;
   onRefresh?: () => Promise<void> | void;
-  onDeleteTime?: (projectId: string, timeId: string) => Promise<void>;
+  onDeleteTime?: (timeId: string) => Promise<void>;
 }
 
 export function DailyHoursModal({
@@ -50,108 +50,10 @@ export function DailyHoursModal({
   const [refreshing, setRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const { projectMap, taskMap, employeeMap, currentUserIds, currentUserNames } = useMemo(() => {
-    const pMap: Record<string, any> = {};
-    const projectUsersByName: Record<string, string[]> = {};
-
-    for (const p of projects) {
-      if (p.id) pMap[p.id] = p;
-      if (p.users && typeof p.users === 'object') {
-        for (const [uid, uObj] of Object.entries<any>(p.users)) {
-          if (uObj?.name) {
-            const norm = uObj.name.toLowerCase().trim();
-            if (!projectUsersByName[norm]) projectUsersByName[norm] = [];
-            if (!projectUsersByName[norm].includes(uid)) projectUsersByName[norm].push(uid);
-          }
-        }
-      }
-    }
-
-    const tMap: Record<string, any> = {};
-    for (const t of tasks) {
-      if (t.id) tMap[t.id] = t;
-    }
-
-    const eMap: Record<string, any> = {};
-    const myIds = new Set<string>();
-    const myNames = new Set<string>();
-
-    if (currentUserId) {
-      myIds.add(String(currentUserId));
-    }
-
-    for (const e of employees) {
-      if (e.id) eMap[e.id] = e;
-      if (e.holdedUserId) eMap[e.holdedUserId] = e;
-      if (e.holded_user_id) eMap[e.holded_user_id] = e;
-
-      const isCurrentEmp =
-        currentUserId &&
-        (e.id === currentUserId ||
-          e.holdedUserId === currentUserId ||
-          e.holded_user_id === currentUserId ||
-          e.employeeId === currentUserId);
-
-      if (isCurrentEmp) {
-        if (e.id) myIds.add(String(e.id));
-        if (e.holdedUserId) myIds.add(String(e.holdedUserId));
-        if (e.holded_user_id) myIds.add(String(e.holded_user_id));
-        if (e.rawHoldedUserId) myIds.add(String(e.rawHoldedUserId));
-
-        const full = (e.fullName || e.full_name || '').toLowerCase().trim();
-        const first = (e.name || e.firstName || '').toLowerCase().trim();
-        if (full) {
-          myNames.add(full);
-          if (projectUsersByName[full]) {
-            projectUsersByName[full].forEach(id => myIds.add(id));
-          }
-        }
-        if (first) {
-          myNames.add(first);
-          for (const [pName, uids] of Object.entries(projectUsersByName)) {
-            if (pName.includes(first) || first.includes(pName)) {
-              uids.forEach(id => myIds.add(id));
-            }
-          }
-        }
-      }
-    }
-
-    // Also index users from project.users into employeeMap if not already present
-    for (const p of projects) {
-      if (p.users && typeof p.users === 'object') {
-        for (const [uid, uObj] of Object.entries<any>(p.users)) {
-          if (!eMap[uid] && uObj?.name) {
-            eMap[uid] = { id: uid, name: uObj.name, fullName: uObj.name };
-          }
-        }
-      }
-    }
-
-    return {
-      projectMap: pMap,
-      taskMap: tMap,
-      employeeMap: eMap,
-      currentUserIds: myIds,
-      currentUserNames: myNames
-    };
-  }, [projects, tasks, employees, currentUserId]);
-
-  const isEntryFromCurrentUser = (item: any): boolean => {
-    if (!currentUserId) return true;
-    const itemUser = String(item.userId || item.user_id || '');
-    if (itemUser && currentUserIds.has(itemUser)) return true;
-
-    const itemUserName = (item.userName || item.user_name || '').toLowerCase().trim();
-    if (itemUserName && currentUserNames.size > 0) {
-      for (const myName of currentUserNames) {
-        if (myName && (itemUserName.includes(myName) || myName.includes(itemUserName))) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+  const { projectMap, taskMap, employeeMap } = useMemo(() => {
+    const byId = (items: any[]): Record<string, any> => Object.fromEntries(items.map(i => [i.id, i]));
+    return { projectMap: byId(projects), taskMap: byId(tasks), employeeMap: byId(employees) };
+  }, [projects, tasks, employees]);
 
   // Trigger a refresh when modal opens
   useEffect(() => {
@@ -183,10 +85,10 @@ export function DailyHoursModal({
         taskObj,
         resolvedProjectId,
         projectObj,
-        isMine: isEntryFromCurrentUser(item)
+        isMine: Boolean(currentUserId) && item.userId === currentUserId
       };
     });
-  }, [times, taskMap, projectMap, todayStr, currentUserIds, currentUserNames, currentUserId]);
+  }, [times, taskMap, projectMap, todayStr, currentUserId]);
 
   // Filtered entries by user mode ('my' vs 'all') across all dates
   const userFilteredTimes = useMemo(() => {
@@ -310,14 +212,14 @@ export function DailyHoursModal({
   };
 
   const handleDeleteEntry = async (entry: any) => {
-    if (!onDeleteTime || !entry.id || String(entry.id).startsWith('local-')) return;
-    const pid = entry.resolvedProjectId;
-    if (!pid) return;
+    if (!onDeleteTime || !entry.id) return;
     if (!window.confirm('¿Deseas eliminar este registro de tiempo en Holded?')) return;
 
     setDeletingId(entry.id);
     try {
-      await onDeleteTime(pid, entry.id);
+      await onDeleteTime(entry.id);
+    } catch (e: any) {
+      alert('No se pudo eliminar: ' + e.message);
     } finally {
       setDeletingId(null);
     }
@@ -728,7 +630,7 @@ export function DailyHoursModal({
                             <span className="text-xs font-bold font-mono text-blue-700 bg-blue-50/70 px-2.5 py-1 rounded-lg border border-blue-100">
                               {formatSecsToHhMm(Number(entry.duration) || 0)}
                             </span>
-                            {onDeleteTime && entry.resolvedProjectId && entry.id && !String(entry.id).startsWith('local-') && (
+                            {onDeleteTime && entry.isMine && !entry.billed && (
                               <button
                                 type="button"
                                 onClick={() => handleDeleteEntry(entry)}

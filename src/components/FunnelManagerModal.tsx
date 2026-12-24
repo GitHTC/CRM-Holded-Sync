@@ -7,6 +7,7 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   funnels: any[];
+  people: { id: string; name: string }[];
   /** Se llama tras crear/editar/borrar para recargar los embudos */
   onChanged: (selectFunnelId?: string) => void;
 }
@@ -32,7 +33,7 @@ const emptyDraft = (): Draft => ({
   rottingDays: '',
 });
 
-export function FunnelManagerModal({ isOpen, onClose, funnels, onChanged }: Props) {
+export function FunnelManagerModal({ isOpen, onClose, funnels, people, onChanged }: Props) {
   const { holdedApiKey, holdedUserId } = useAppContext();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
@@ -42,8 +43,8 @@ export function FunnelManagerModal({ isOpen, onClose, funnels, onChanged }: Prop
 
   if (!isOpen) return null;
 
-  // Personas que se pueden añadir a un embudo: las que ya aparecen como miembros en alguno
-  const candidates = new Map<string, string>();
+  // Personas que se pueden añadir a un embudo: las de la cuenta y las que ya sean miembros de alguno
+  const candidates = new Map<string, string>(people.map(p => [p.id, p.name]));
   funnels.forEach(f => (f.members || []).forEach((m: any) => candidates.set(m.id, m.name)));
 
   const startEdit = (f: any) => {
@@ -132,7 +133,7 @@ export function FunnelManagerModal({ isOpen, onClose, funnels, onChanged }: Prop
           {deleting ? (
             <div className="space-y-3">
               <p className="text-sm text-gray-700">
-                ¿Eliminar el embudo <b>{deleting.name}</b>? Puedes pasar sus oportunidades a otro embudo; si no eliges ninguno, Holded decide qué hacer con ellas.
+                ¿Eliminar el embudo <b>{deleting.name}</b>? Si tiene oportunidades, elige a qué embudo pasan (irán a su primera etapa); Holded no lo elimina mientras las tenga.
               </p>
               <select value={reassignTo} onChange={e => setReassignTo(e.target.value)} className="w-full border border-gray-200 rounded-lg p-2 text-sm">
                 <option value="">— No reasignar —</option>

@@ -4,7 +4,8 @@ export const QL_KEYS = {
   enabled: 'quicklog_enabled',
   snooze: 'quicklog_snooze_until',
   recent: 'quicklog_recent',
-  cache: 'quicklog_cache',
+  // v2: las tareas de los nuevos Proyectos de Holded; no se mezcla con la lista de versiones anteriores
+  cache: 'quicklog_cache_v2',
 };
 
 export interface QuickLogOption {

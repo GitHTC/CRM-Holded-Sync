@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { crmService, contactsService } from '../services/holded';
+import { projectsService } from '../services/projects';
+import { DealActivityPanel, type Person } from './DealActivity';
 import { useAppContext } from '../context/AppContext';
 import { Spinner } from './Spinner';
 import { ContactsDirectoryModal } from './ContactsDirectoryModal';
@@ -10,18 +12,8 @@ import { useEmailOpportunities } from '../lib/emailOpportunities';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { formatSafeDate, parseSafeDate } from '../lib/dateUtils';
-import { LayoutGrid, List, Plus, Trash2, Edit2, ChevronDown, ChevronUp, Check, X, Search, User as UserIcon, Phone, Users, Mail, Plane, Utensils, FileText, StickyNote, Clock, Calendar, TrendingUp, Target, RefreshCw, Globe, MapPin, Briefcase } from 'lucide-react';
+import { LayoutGrid, List, Plus, Trash2, Edit2, ChevronDown, ChevronUp, Check, X, Search, User as UserIcon, Users, TrendingUp, Target, RefreshCw, Briefcase } from 'lucide-react';
 import { cn } from '../lib/utils';
-
-const ACTIVITY_TYPES = [
-  { id: 'llamada', name: 'Llamada', icon: Phone, color: 'bg-blue-500' },
-  { id: 'reunion', name: 'Reunión', icon: Users, color: 'bg-indigo-500' },
-  { id: 'email', name: 'Email sent', icon: Mail, color: 'bg-slate-700' },
-  { id: 'vuelo', name: 'Vuelo', icon: Plane, color: 'bg-sky-400' },
-  { id: 'comida', name: 'Comida', icon: Utensils, color: 'bg-orange-400' },
-  { id: 'tarea', name: 'Tarea', icon: Check, color: 'bg-green-500' },
-  { id: 'nota', name: 'Nota', icon: StickyNote, color: 'bg-yellow-500' },
-];
 
 const EMPTY_CONTACT = {
   name: '',
@@ -45,6 +37,7 @@ export function CRMView() {
   const [funnels, setFunnels] = useState<any[]>([]);
   const [leads, setLeads] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
+  const [accountUsers, setAccountUsers] = useState<Person[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -309,6 +302,9 @@ export function CRMView() {
 
   useEffect(() => {
     loadData();
+    // Los embudos no incluyen entre sus miembros al propietario ni a los administradores: se completa con
+    // las personas de la cuenta. Si la clave no tiene acceso a Proyectos, quedan solo los miembros.
+    if (holdedApiKey) projectsService.getUsers(holdedApiKey).then(setAccountUsers).catch(() => {});
   }, [holdedApiKey]);
 
   // Ganadas / perdidas del embudo elegido: 1-3 llamadas, solo la primera vez que se piden
@@ -331,15 +327,6 @@ export function CRMView() {
       .finally(() => setLoadingHistory(false));
   }, [statusFilter, selectedFunnel, holdedApiKey, historyLoaded]);
 
-
-  const handleDeleteActivity = async (activityId: string) => {
-     if (!holdedApiKey || !selectedLead) return;
-     try {
-       // Note: holdedService needs deleteActivity, but we can call it directly if available or use generic
-       // For now, let's just alert that it's a future enhancement if not in service
-       alert("Función de eliminar actividad se integrará próximamente");
-     } catch(e) {}
-  };
 
   const handleUpdateStage = async (leadId: string, stageId: string) => {
     if (!holdedApiKey) return;
@@ -377,7 +364,7 @@ export function CRMView() {
         tags: String(d.tags || '').split(',').map((t: string) => t.trim()).filter(Boolean)
       };
       const updated = await crmService.updateLead(holdedApiKey, selectedLead.id, payload);
-      const merged = { ...selectedLead, ...(updated && updated.id ? updated : { ...payload, userId: payload.ownerId }) };
+      const merged = { ...selectedLead, ...(updated && updated.id ? updated : { ...payload, userId: payload.ownerId, ownerName: people.find(p => p.id === payload.ownerId)?.name || '' }) };
       updateLeads(prev => prev.map(l => l.id === selectedLead.id ? merged : l));
       setSelectedLead(merged);
       setIsEditingLead(false);
@@ -500,7 +487,7 @@ export function CRMView() {
     e.preventDefault();
     if (!holdedApiKey || !selectedFunnel || isSavingLead) return;
     const firstStage = currentFunnelInfo?.stages?.[0]?.stageId || '';
-    const isMember = (currentFunnelInfo?.members || []).some((m: any) => m.id === (newLead.ownerId || holdedUserId));
+    const isMember = people.some(m => m.id === holdedUserId);
     try {
       setIsSavingLead(true);
       const created = await crmService.createLead(holdedApiKey, {
@@ -553,6 +540,9 @@ export function CRMView() {
   };
 
   const currentFunnelInfo = funnels.find(f => f.id === selectedFunnel);
+  const people: Person[] = [...new Map<string, Person>(
+    [...accountUsers, ...(currentFunnelInfo?.members || [])].map((m: Person) => [m.id, m])
+  ).values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
   const currentLeads = leads.filter(l => {
     if (l.funnelId !== selectedFunnel) return false;
     if (statusFilter === 'open' && l.status !== 0) return false;
@@ -571,6 +561,11 @@ export function CRMView() {
     }
 
     return true;
+  });
+  // Campos personalizados: la API permite leerlos, pero no cambiarlos
+  const leadCustomFields = Object.entries(selectedLead?.customFields || {}).flatMap(([id, value]) => {
+    const field = [...(selectedLead.ownCustomFields || []), ...(currentFunnelInfo?.customFields || [])].find((f: any) => f.id === id);
+    return field ? [{ id, name: field.name, value: Array.isArray(value) ? value.join(', ') : String(value) }] : [];
   });
   const filteredContacts = contacts.filter(c => c.name?.toLowerCase().includes(contactSearch.toLowerCase()));
 
@@ -625,7 +620,7 @@ export function CRMView() {
             <button onClick={() => loadData()} className="flex-1 border border-gray-200 rounded-lg py-2 text-sm font-bold text-gray-600">Reintentar</button>
           </div>
         </div>
-        <FunnelManagerModal isOpen={isFunnelManagerOpen} onClose={() => setIsFunnelManagerOpen(false)} funnels={funnels} onChanged={async (id) => { await loadData(); if (id) setSelectedFunnel(id); }} />
+        <FunnelManagerModal isOpen={isFunnelManagerOpen} onClose={() => setIsFunnelManagerOpen(false)} funnels={funnels} people={people} onChanged={async (id) => { await loadData(); if (id) setSelectedFunnel(id); }} />
       </div>
     );
   }
@@ -1123,7 +1118,7 @@ export function CRMView() {
                    <label className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Responsable</label>
                    <select value={newLead.ownerId} onChange={e => setNewLead({...newLead, ownerId: e.target.value})} className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm">
                      <option value="">Yo (por defecto)</option>
-                     {(currentFunnelInfo?.members || []).map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                     {people.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
                    </select>
                  </div>
                </div>
@@ -1352,7 +1347,7 @@ export function CRMView() {
                           <label className="text-[10px] text-gray-400 font-bold uppercase">Responsable
                             <select className="mt-1 w-full border border-gray-200 rounded-lg p-2 text-sm text-gray-800 normal-case" value={editLeadData.ownerId} onChange={e => setEditLeadData({...editLeadData, ownerId: e.target.value})}>
                               <option value="">Sin asignar</option>
-                              {(currentFunnelInfo?.members || []).map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                              {people.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
                             </select>
                           </label>
                         </div>
@@ -1402,6 +1397,12 @@ export function CRMView() {
                           {selectedLead.lostNote ? ` · ${selectedLead.lostNote}` : ''}
                         </div>
                       )}
+                      {leadCustomFields.map(f => (
+                        <div key={f.id}>
+                          <p className="text-[10px] text-gray-400 mb-1">{f.name}</p>
+                          <p className="text-sm text-gray-700 font-semibold break-words">{f.value}</p>
+                        </div>
+                      ))}
                       <div className="col-span-2 pt-3 mt-1 border-t border-gray-100 flex gap-3">
                         {selectedLead.status === 1 ? (
                           <div className="flex-1 bg-green-100 text-green-700 font-bold py-2 rounded-lg text-center text-sm flex items-center justify-center border border-green-200 shadow-sm transition-all animate-in zoom-in-95">
@@ -1448,6 +1449,9 @@ export function CRMView() {
                     </div>
                   )}
                 </div>
+                <div key={selectedLead.id}>
+                  <DealActivityPanel dealId={selectedLead.id} contactId={selectedLead.contactId} people={people} />
+                </div>
              </div>
           </div>
         </div>
@@ -1477,6 +1481,7 @@ export function CRMView() {
         isOpen={isFunnelManagerOpen}
         onClose={() => setIsFunnelManagerOpen(false)}
         funnels={funnels}
+        people={people}
         onChanged={async (selectId) => {
           await loadData();
           if (selectId) setSelectedFunnel(selectId);

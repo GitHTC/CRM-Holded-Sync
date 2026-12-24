@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Clock, Search, Sparkles, X, BellOff } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
-import { projectsService } from '../services/holded';
+import { projectsService } from '../services/projects';
 import {
   QuickLogOption, normalize, getRecentTaskIds, pushRecentTask,
   readOptionsCache, writeOptionsCache, setQuickLogEnabled, snoozeQuickLog,
 } from '../lib/quicklog';
 
 const CACHE_TTL = 15 * 60 * 1000; // la lista sale de la caché del gateway: no hace falta pedirla cada pocos minutos
-// 0 = activo; 1 completado, 2/3 otros estados cerrados (API v2 los devuelve como número)
-const DONE_PROJECT = /^(completed|cancelled|canceled|closed|finished|1|2|3)$/i;
-
-const isDone = (s: any) => s === 'completed' || s === 2 || s === 'done';
 const todayIso = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -29,30 +25,16 @@ function readParams() {
 }
 
 async function fetchOptions(key: string): Promise<QuickLogOption[]> {
-  const [projects, tasks] = await Promise.all([
-    projectsService.getProjects(key).catch(() => []),
-    projectsService.getTasks(key).catch(() => []),
-  ]);
-  const projName: Record<string, string> = {};
-  const activeProjects = new Set<string>();
-  (Array.isArray(projects) ? projects : []).forEach((p: any) => {
-    projName[p.id] = p.name || p.title || 'Proyecto';
-    if (!DONE_PROJECT.test(String(p.status ?? ''))) activeProjects.add(p.id);
-  });
-  const out: QuickLogOption[] = [];
-  (Array.isArray(tasks) ? tasks : []).forEach((t: any) => {
-    const projectId = t.projectId || t.project_id;
-    if (!t.id || !projectId || isDone(t.status)) return;
-    if (activeProjects.size > 0 && !activeProjects.has(projectId)) return;
-    const taskName = t.name || t.title || 'Tarea';
-    const projectName = projName[projectId] || 'Proyecto';
-    out.push({
-      taskId: t.id, projectId, taskName, projectName,
-      search: normalize(`${projectName} ${taskName}`),
-    });
-  });
-  return out.sort((a, b) =>
-    a.projectName.localeCompare(b.projectName, 'es') || a.taskName.localeCompare(b.taskName, 'es'));
+  const [projects, tasks] = await Promise.all([projectsService.getProjects(key), projectsService.getTasks(key)]);
+  // Holded solo admite tiempo en proyectos con el módulo de tiempo activado
+  const usable = new Map(projects.filter(p => p.status !== 'completed' && p.modules.includes('time')).map(p => [p.id, p.name]));
+  return tasks
+    .filter(t => !t.closed && usable.has(t.projectId))
+    .map(t => {
+      const projectName = usable.get(t.projectId) || 'Proyecto';
+      return { taskId: t.id, projectId: t.projectId, taskName: t.name, projectName, search: normalize(`${projectName} ${t.name}`) };
+    })
+    .sort((a, b) => a.projectName.localeCompare(b.projectName, 'es') || a.taskName.localeCompare(b.taskName, 'es'));
 }
 
 export function QuickLogView() {
@@ -137,13 +119,12 @@ export function QuickLogView() {
     if (!minutes || minutes <= 0) { setError('Indica un tiempo mayor que 0.'); return; }
     setSaving(true); setError('');
     try {
-      await projectsService.addTimeTracking(holdedApiKey, selected.projectId, {
-        duration: Math.round(minutes * 60),
-        costHour: 0,
-        desc: desc.trim() || 'Email enviado',
+      await projectsService.addTime(holdedApiKey, {
+        projectId: selected.projectId,
         taskId: selected.taskId,
-        userId: holdedUserId,
         date,
+        seconds: Math.round(minutes * 60),
+        description: desc.trim() || 'Email enviado',
       });
       await pushRecentTask(selected.taskId);
       setDone(true);

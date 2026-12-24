@@ -4,11 +4,6 @@ const isExtension = chromeObj && chromeObj.runtime && chromeObj.runtime.id;
 // En la extensión la petición la firma el service worker con el token de Google del usuario.
 const BASE_URL = '/api/holded';
 
-export const HOLDED_CRM_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_PROJECTS_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_TEAM_API_URL = `${BASE_URL}/v2`;
-export const HOLDED_INVOICING_API_URL = `${BASE_URL}/v2`;
-
 // --- HOLDED API V2 MAPPERS ---
 
 function mapContactToV1(contact: any): any {
@@ -68,131 +63,6 @@ function mapContactToV2Payload(contact: any): any {
   return payload;
 }
 
-function mapProjectToV1(project: any): any {
-  if (!project) return project;
-  return {
-    ...project,
-    contactId: project.contact_id || project.contactId,
-    contactName: project.contact_name || project.contactName,
-    startDate: project.start_date || project.startDate,
-    dueDate: project.due_date || project.dueDate,
-    numberOfTasks: project.number_of_tasks !== undefined ? project.number_of_tasks : project.numberOfTasks,
-    completedTasks: project.completed_tasks !== undefined ? project.completed_tasks : project.completedTasks,
-    allowNotifications: project.allow_notifications || project.allowNotifications,
-    users: project.users || {},
-    tags: Array.isArray(project.tags) ? project.tags : [],
-    billable: Boolean(project.billable),
-    archived: Boolean(project.archived),
-    status: project.status !== undefined ? project.status : 0
-  };
-}
-
-function mapProjectToV2Payload(project: any): any {
-  if (!project) return project;
-  return {
-    name: project.name,
-    description: project.description || '',
-    due_date: project.dueDate || project.due_date || null,
-    contact_id: project.contactId || project.contact_id || null
-  };
-}
-
-function mapProjectUpdateToV2Payload(project: any): any {
-  if (!project) return project;
-  const payload: any = {
-    name: project.name
-  };
-  if (project.description !== undefined) payload.description = project.description;
-  if (project.dueDate !== undefined || project.due_date !== undefined) {
-    payload.due_date = project.dueDate || project.due_date || null;
-  }
-  if (project.startDate !== undefined || project.start_date !== undefined) {
-    payload.start_date = project.startDate || project.start_date || null;
-  }
-  if (project.contactId !== undefined || project.contact_id !== undefined) {
-    payload.contact_id = project.contactId || project.contact_id || null;
-  }
-  if (project.status !== undefined) payload.status = Number(project.status);
-  if (project.billable !== undefined) payload.billable = Boolean(project.billable);
-  if (Array.isArray(project.tags)) payload.tags = project.tags;
-  if (project.allowNotifications !== undefined) payload.allow_notifications = project.allowNotifications;
-  if (Array.isArray(project.lists)) payload.lists = project.lists;
-  return payload;
-}
-
-function mapTaskToV1(task: any): any {
-  if (!task) return task;
-  return {
-    ...task,
-    projectId: task.project_id || task.projectId,
-    listId: task.list_id || task.listId,
-    dueDate: task.due_date || task.dueDate,
-    startDate: task.start_date || task.startDate,
-    assignedTo: Array.isArray(task.assigned_to) ? task.assigned_to : (task.assignedTo || []),
-    storyPoints: task.story_points !== undefined ? task.story_points : task.storyPoints,
-    updatedAt: task.updated_at || task.updatedAt,
-    createdAt: task.created_at || task.createdAt,
-    priority: task.priority !== undefined ? Number(task.priority) : 0,
-    status: task.status || 'todo',
-    comments: Array.isArray(task.comments) ? task.comments : []
-  };
-}
-
-function mapTaskToV2Payload(task: any): any {
-  if (!task) return task;
-  return {
-    project_id: task.projectId || task.project_id,
-    name: task.name,
-    description: task.description || '',
-    due_date: task.dueDate || task.due_date || null,
-    priority: task.priority !== undefined ? Number(task.priority) : 0,
-    status: task.status || 'todo',
-    assigned_to: Array.isArray(task.assignedTo || task.assigned_to) ? (task.assignedTo || task.assigned_to) : []
-  };
-}
-
-function mapTaskUpdateToV2Payload(task: any): any {
-  if (!task) return task;
-  const payload: any = {};
-  if (task.name !== undefined) payload.name = task.name;
-  if (task.description !== undefined) payload.description = task.description;
-  if (task.due_date !== undefined || task.dueDate !== undefined) {
-    payload.due_date = task.dueDate !== undefined ? task.dueDate : task.due_date;
-  }
-  if (task.priority !== undefined) {
-    payload.priority = Number(task.priority);
-  }
-  if (task.status !== undefined) {
-    payload.status = task.status;
-  }
-  if (task.assignedTo !== undefined || task.assigned_to !== undefined) {
-    payload.assigned_to = Array.isArray(task.assignedTo) ? task.assignedTo : (task.assigned_to || []);
-  }
-  // NOTE: Do NOT include project_id when updating; Holded v2 ignores priority and other task edits if project_id is sent
-  return payload;
-}
-
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function mapTimeTrackingToV2Payload(data: any): any {
-  if (!data) return data;
-  return {
-    duration: data.duration,
-    user_id: data.userId || data.user_id,
-    description: data.desc || data.description,
-    task_id: data.taskId || data.task_id,
-    cost_per_hour: data.costHour !== undefined ? String(data.costHour) : (data.cost_per_hour || "0"),
-    date: data.date || getLocalTodayIso(),
-    category: data.category
-  };
-}
-
 const mapFunnelStage = (stage: any) => ({
   ...stage,
   stageId: stage.id || stage.stageId,
@@ -205,7 +75,8 @@ const mapFunnel = (funnel: any) => ({
   members: Array.isArray(funnel.members) ? funnel.members : [],
   lostReasons: Array.isArray(funnel.lost_reasons) ? funnel.lost_reasons : [],
   rottingDays: funnel.rotting_days ?? null,
-  archivedAt: funnel.archived_at ?? null
+  archivedAt: funnel.archived_at ?? null,
+  customFields: Array.isArray(funnel.custom_fields) ? funnel.custom_fields : []
 });
 
 // CRM v2 (Oportunidades v2) -> forma interna que usa la vista ("lead"; status 0 abierta, 1 ganada, 2 perdida)
@@ -239,7 +110,9 @@ function mapDealToLead(d: any): any {
     closedAt: d.closed_at ?? null,
     createdAt: d.created_at,
     stageEnteredAt: d.stage_entered_at,
-    isRotting: Boolean(d.is_rotting)
+    isRotting: Boolean(d.is_rotting),
+    customFields: d.custom_fields && !Array.isArray(d.custom_fields) ? d.custom_fields : {},
+    ownCustomFields: Array.isArray(d.own_custom_fields) ? d.own_custom_fields : []
   };
 }
 
@@ -274,6 +147,8 @@ export async function fetchHolded(url: string, _session: string, options: Reques
      headers.set('Content-Type', 'application/json');
   }
 
+  const isRead = !options.method || options.method === 'GET';
+
   // Route fetch via background in Chrome Extension context to avoid CORS
   const chrome = (window as any).chrome;
   if (isExtension && chrome && chrome.runtime && chrome.runtime.sendMessage) {
@@ -302,11 +177,12 @@ export async function fetchHolded(url: string, _session: string, options: Reques
           return;
         }
 
-        if (response.status === 401 || response.status === 403 && /dominio|empleado/i.test(response.text || '')) {
+        // Solo los rechazos del propio gateway cierran la sesión, no los permisos que deniegue Holded
+        if (response.status === 401 || response.status === 403 && /Tu dominio no tiene acceso|no está dado de alta como empleado/.test(response.text || '')) {
           window.dispatchEvent(new CustomEvent('segurnube:auth-expired'));
         }
         if (!response.ok) {
-          if (response.status === 404) {
+          if (response.status === 404 && isRead) {
             resolve([]); // Return empty array on 404 for compatibility
             return;
           }
@@ -352,7 +228,7 @@ export async function fetchHolded(url: string, _session: string, options: Reques
   });
 
   if (!response.ok) {
-    if (response.status === 404) return []; // Some Holded endpoints return 404 when empty
+    if (response.status === 404 && isRead) return []; // Some Holded endpoints return 404 when empty
     const errText = await response.text();
     let errMsg = errText || '';
     try {
@@ -386,54 +262,6 @@ export async function fetchHolded(url: string, _session: string, options: Reques
 
 // --- SERVICES ---
 
-let cachedEmployees: any[] | null = null;
-let cachedEmployeesTimestamp = 0;
-
-export const teamService = {
-  getEmployees: async (apiKey: string, forceRefresh = false) => {
-    if (!forceRefresh && cachedEmployees && Date.now() - cachedEmployeesTimestamp < 300000) {
-      return cachedEmployees;
-    }
-
-    let allItems: any[] = [];
-    let cursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 4;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/employees?limit=100`;
-      if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (items.length < 100 || !res?.has_more || !res?.cursor || res.cursor === cursor) {
-        hasMore = false;
-      } else {
-        cursor = res.cursor;
-        pageCount++;
-      }
-    }
-
-    const mapped = allItems.map((emp: any) => ({
-      ...emp,
-      employeeId: emp.id,
-      rawHoldedUserId: emp.holded_user_id || emp.holdedUserId || null,
-      holdedUserId: emp.holded_user_id || emp.holdedUserId || emp.id,
-      firstName: emp.name || emp.firstName,
-      lastName: emp.last_name || emp.lastName,
-      fullName: emp.full_name || emp.fullName || `${emp.name || ''} ${emp.last_name || ''}`.trim(),
-      email: emp.email,
-      mainEmail: emp.email || emp.mainEmail
-    }));
-
-    cachedEmployees = mapped;
-    cachedEmployeesTimestamp = Date.now();
-    return mapped;
-  }
-};
-
 export const contactsService = {
   getContacts: async (apiKey: string, params?: { 
     phone?: string; 
@@ -447,8 +275,8 @@ export const contactsService = {
   }) => {
     // Default: fetch single page of 100 contacts unless fetchAll is explicitly true
     if (params?.fetchAll !== true) {
-      let url = `${BASE_URL}/v2/contacts?limit=${params?.limit || 100}`;
-      const searchParams = new URLSearchParams();
+      let url = `${BASE_URL}/v2/contacts`;
+      const searchParams = new URLSearchParams({ limit: '100' });
       if (params?.phone) searchParams.set('phone', params.phone);
       if (params?.mobile) searchParams.set('mobile', params.mobile);
       if (params?.email) searchParams.set('email', params.email);
@@ -599,6 +427,31 @@ export const contactsService = {
   }
 };
 
+export interface Page<T> { items: T[]; cursor: string | null; }
+interface Ref { id: string; name: string; }
+export interface DealNote { id: string; body: string; author: Ref; pinned: boolean; created_at: string; updated_at: string | null; }
+export interface DealActivityInput {
+  title: string;
+  start_date_time: string;
+  end_date_time: string | null;
+  all_day: boolean;
+  type_key: string | null;
+  owner_id: string | null;
+  contact_id: string | null;
+  location: string | null;
+  notes: string | null;
+}
+export interface DealActivity extends Omit<DealActivityInput, 'owner_id' | 'contact_id'> {
+  id: string;
+  status: 'pending' | 'done';
+  owner: Ref | null;
+  contact: Ref | null;
+}
+
+const dealUrl = (dealId: string) => `${BASE_URL}/v2/crm/deals/${dealId}`;
+const pageQuery = (cursor?: string) => `limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+const toPage = (res: any): Page<any> => ({ items: res?.items || [], cursor: res?.has_more ? res.cursor || null : null });
+
 export const crmService = {
   // ---- Embudos v2 (1 llamada; el gateway los cachea 30 min) ----
   getFunnels: async (apiKey: string) => {
@@ -707,235 +560,28 @@ export const crmService = {
   reopenLead: async (apiKey: string, dealId: string) =>
     fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}/reopen`, apiKey, { method: 'POST', body: '{}' }),
   deleteLead: async (apiKey: string, dealId: string) =>
-    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' })
-};
+    fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, { method: 'DELETE' }),
 
-export const projectsService = {
-  // El gateway devuelve de una vez los proyectos ACTIVOS y COMPLETADOS no archivados
-  // (caché compartida 1 h): 1 llamada del navegador y, como mucho, 3 a Holded cada hora.
-  getProjects: async (apiKey: string, status?: string, refresh = false) => {
-    const q = new URLSearchParams();
-    if (status && status !== 'all') q.set('status', status);
-    if (refresh) q.set('refresh', '1');
-    const res = await fetchHolded(`${BASE_URL}/v2/projects${q.toString() ? `?${q}` : ''}`, apiKey);
-    const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-    return items.map(mapProjectToV1);
-  },
-  getProject: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    const res = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey);
-    return mapProjectToV1(res);
-  },
-  getProjectSummary: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/summary`, apiKey);
-  },
-  createProject: async (apiKey: string, project: any) => {
-    return fetchHolded(`${BASE_URL}/v2/projects`, apiKey, {
-      method: 'POST',
-      body: JSON.stringify(mapProjectToV2Payload(project))
-    });
-  },
-  updateProject: async (apiKey: string, projectId: string, project: any) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapProjectUpdateToV2Payload(project))
-    });
-  },
-  deleteProject: async (apiKey: string, projectId: string) => {
-    if (!projectId) throw new Error("projectId is required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
-  getProjectStatuses: async (apiKey: string, projectId: string) => {
-    try {
-      const proj = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey);
-      if (proj && Array.isArray(proj.lists)) {
-        return proj.lists.map((list: any) => ({
-          id: list.id || list.key,
-          statusId: list.id || list.key,
-          name: list.name,
-          type: list.completed ? 2 : 1
-        }));
-      }
-    } catch (e) {
-      console.warn("Could not load project statuses from v2 project detail", e);
-    }
-    
-    return [
-      { id: "0", name: "Por hacer", type: 0 },
-      { id: "1", name: "En progreso", type: 1 },
-      { id: "2", name: "Completado", type: 2 }
-    ];
-  },
-  // Índice de tareas compartido en el gateway (sin descripción). Filtros en servidor:
-  // mine = solo asignadas a mí; projectId; includeDone / onlyDone = completadas.
-  getTasks: async (
-    apiKey: string,
-    opts: { mine?: boolean; projectId?: string; includeDone?: boolean; onlyDone?: boolean; refresh?: boolean } = {}
-  ) => {
-    // Por defecto solo tareas ABIERTAS (lo que se usa a diario). Las completadas se piden aparte.
-    const q = new URLSearchParams({ slim: '1' });
-    if (opts.mine) q.set('mine', '1');
-    if (opts.projectId) q.set('project_id', opts.projectId);
-    if (opts.includeDone) q.set('include_done', '1');
-    if (opts.onlyDone) q.set('only_done', '1');
-    if (opts.refresh) q.set('refresh', '1');
-    const res = await fetchHolded(`${BASE_URL}/v2/tasks${q.toString() ? `?${q}` : ''}`, apiKey);
-    const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-    return items.map(mapTaskToV1);
-  },
-  getTask: async (apiKey: string, taskId: string) => {
-    if (!taskId) throw new Error("taskId is required");
-    const res = await fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey);
-    return mapTaskToV1(res);
-  },
-  createTask: async (apiKey: string, task: any) => {
-    return fetchHolded(`${BASE_URL}/v2/tasks`, apiKey, {
-      method: 'POST',
-      body: JSON.stringify(mapTaskToV2Payload(task))
-    });
-  },
-  updateTask: async (apiKey: string, taskId: string, task: any) => {
-    if (!taskId) throw new Error("taskId is required");
-    return fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey, {
-      method: 'PUT',
-      body: JSON.stringify(mapTaskUpdateToV2Payload(task))
-    });
-  },
-  deleteTask: async (apiKey: string, taskId: string) => {
-    if (!taskId) throw new Error("taskId is required");
-    return fetchHolded(`${BASE_URL}/v2/tasks/${taskId}`, apiKey, {
-      method: 'DELETE'
-    });
-  },
-  addTimeTracking: async (apiKey: string, projectId: string, data: any) => {
-    if (!projectId) throw new Error("projectId is required for addTimeTracking");
-    const payload = mapTimeTrackingToV2Payload(data);
-    const res = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times`, apiKey, {
-      method: "POST",
-      body: JSON.stringify(payload)
-    });
+  // ---- Notas de una oportunidad (las más recientes primero) ----
+  getNotes: async (apiKey: string, dealId: string, cursor?: string): Promise<Page<DealNote>> =>
+    toPage(await fetchHolded(`${dealUrl(dealId)}/notes?${pageQuery(cursor)}`, apiKey)),
+  addNote: async (apiKey: string, dealId: string, body: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes`, apiKey, { method: 'POST', body: JSON.stringify({ body }) }),
+  updateNote: async (apiKey: string, dealId: string, noteId: string, body: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes/${noteId}`, apiKey, { method: 'PUT', body: JSON.stringify({ body }) }),
+  deleteNote: async (apiKey: string, dealId: string, noteId: string) =>
+    fetchHolded(`${dealUrl(dealId)}/notes/${noteId}`, apiKey, { method: 'DELETE' }),
 
-    // Holded responde 201 { id: "" } SIN guardar nada si el usuario no es válido para el proyecto.
-    // No se reintenta con otra persona: se avisa para que no se pierda el tiempo sin saberlo.
-    if (!res || !res.id || String(res.id).trim() === '') {
-      throw new Error('Holded no ha guardado el tiempo. Comprueba que tu empleado está vinculado a un usuario de Holded con acceso a este proyecto.');
-    }
-
-    return { ...res, resolvedUserId: payload.user_id };
-  },
-  getProjectTimes: async (apiKey: string, projectId: string, cursor?: string, limit: number = 100) => {
-    if (!projectId) throw new Error("projectId is required for getProjectTimes");
-    if (cursor) {
-      let url = `${BASE_URL}/v2/projects/${projectId}/times?limit=${limit}&cursor=${encodeURIComponent(cursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      return items.map((t: any) => ({
-        ...t,
-        id: t.id,
-        duration: Number(t.duration) || 0,
-        taskId: t.task_id || t.taskId,
-        userId: t.user_id || t.userId,
-        userName: t.user_name || t.userName,
-        description: t.description || t.desc,
-        date: t.date,
-        costPerHour: t.cost_per_hour || t.costPerHour,
-        projectId: t.project_id || t.projectId || projectId
-      }));
-    }
-
-    let allItems: any[] = [];
-    let nextCursor: string | null = null;
-    let hasMore = true;
-    let pageCount = 0;
-    const maxPages = 10;
-
-    while (hasMore && pageCount < maxPages) {
-      let url = `${BASE_URL}/v2/projects/${projectId}/times?limit=${limit}`;
-      if (nextCursor) url += `&cursor=${encodeURIComponent(nextCursor)}`;
-      const res = await fetchHolded(url, apiKey);
-      const items = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      allItems.push(...items);
-
-      if (res && res.has_more && res.cursor) {
-        nextCursor = res.cursor;
-        pageCount++;
-      } else {
-        hasMore = false;
-      }
-    }
-
-    return allItems.map((t: any) => ({
-      ...t,
-      id: t.id,
-      duration: Number(t.duration) || 0,
-      taskId: t.task_id || t.taskId,
-      userId: t.user_id || t.userId,
-      userName: t.user_name || t.userName,
-      description: t.description || t.desc,
-      date: t.date,
-      costPerHour: t.cost_per_hour || t.costPerHour,
-      projectId: t.project_id || t.projectId || projectId
-    }));
-  },
-  getProjectTime: async (apiKey: string, projectId: string, timeId: string) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey);
-  },
-  updateTimeTracking: async (apiKey: string, projectId: string, timeId: string, data: any) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey, {
-      method: "PUT",
-      body: JSON.stringify(mapTimeTrackingToV2Payload(data))
-    });
-  },
-  deleteTimeTracking: async (apiKey: string, projectId: string, timeId: string) => {
-    if (!projectId || !timeId) throw new Error("projectId and timeId are required");
-    return fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times/${timeId}`, apiKey, {
-      method: "DELETE"
-    });
-  },
-  // Tiempos globales: SOLO bajo demanda (p. ej. al abrir "Horas por día"). Cada página
-  // cuenta como una llamada a Holded, por eso hay tope de páginas y rango de fechas.
-  getAllTimes: async (apiKey: string, opts: { from?: string; to?: string; employeeId?: string; maxPages?: number } = {}) => {
-    const maxPages = opts.maxPages ?? 10;
-    const out: any[] = [];
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    for (let page = 0; page < maxPages; page++) {
-      const q = new URLSearchParams({ limit: '200' });
-      if (opts.from) q.set('startDate', opts.from);
-      if (opts.to) q.set('endDate', opts.to);
-      if (opts.employeeId) q.set('employee_id', opts.employeeId);
-      if (cursor) q.set('cursor', cursor);
-      const res: any = await fetchHolded(`${BASE_URL}/v2/project-times?${q}`, apiKey);
-      const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
-      let added = 0;
-      for (const t of items) {
-        if (t.id && !seen.has(t.id)) { seen.add(t.id); out.push(t); added++; }
-      }
-      if (!added || !res?.has_more || !res?.cursor || res.cursor === cursor) break;
-      cursor = res.cursor;
-    }
-    // Forma anidada que espera el front
-    return [
-      {
-        timeTracking: out.map((t: any) => ({
-          id: t.id,
-          duration: Number(t.duration) || 0,
-          taskId: t.task_id || t.taskId,
-          userId: t.user_id || t.userId,
-          userName: t.user_name || t.userName,
-          description: t.description || t.desc,
-          date: t.date,
-          costPerHour: t.cost_per_hour || t.costPerHour,
-          projectId: t.project_id || t.projectId
-        }))
-      }
-    ];
-  },
-  getUsage: async (apiKey: string) => fetchHolded('/api/usage', apiKey)
+  // ---- Actividades de una oportunidad (la clave necesita además el permiso «events») ----
+  getActivities: async (apiKey: string, dealId: string, cursor?: string): Promise<Page<DealActivity>> =>
+    toPage(await fetchHolded(`${dealUrl(dealId)}/activities?${pageQuery(cursor)}`, apiKey)),
+  addActivity: async (apiKey: string, dealId: string, activity: DealActivityInput) =>
+    fetchHolded(`${dealUrl(dealId)}/activities`, apiKey, { method: 'POST', body: JSON.stringify(activity) }),
+  // PUT sustituye la actividad entera: hay que enviar también los campos que no cambian.
+  updateActivity: async (apiKey: string, dealId: string, activityId: string, activity: DealActivityInput) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}`, apiKey, { method: 'PUT', body: JSON.stringify(activity) }),
+  setActivityDone: async (apiKey: string, dealId: string, activityId: string, done: boolean) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}/status`, apiKey, { method: 'PATCH', body: JSON.stringify({ done }) }),
+  deleteActivity: async (apiKey: string, dealId: string, activityId: string) =>
+    fetchHolded(`${dealUrl(dealId)}/activities/${activityId}`, apiKey, { method: 'DELETE' })
 };

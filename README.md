@@ -37,15 +37,35 @@ Con un correo abierto en Gmail y el panel en la pestaña *CRM*, la extensión bu
 
 Código: `public/gmail-open.js` (lectura), `src/lib/emailOpportunities.ts` (consulta) y `src/components/EmailOpportunitiesCard.tsx` (tarjeta).
 
-## CRM v2 y Proyectos v2 (v3.1)
+## Nuevo CRM y nuevos Proyectos de Holded (v3.3)
 
-- CRM usa **Embudos v2 y Oportunidades v2** (`/v2/crm/funnels`, `/v2/crm/deals`): crear/editar/borrar embudos y etapas, mover, ganar, perder (con motivo), reabrir y eliminar oportunidades; responsable, cierre previsto, probabilidad, etiquetas y "caliente".
-- Proyectos: solo se muestran **activos y completados** (los archivados se ocultan). Nueva vista **Mis tareas** (lista con fechas, prioridad, "Mostrar completadas" y botón de imputar tiempo por fila).
+La extensión usa los endpoints que la [referencia de la API](https://www.holded.com/es/desarrolladores/referencia-api) marca como **«Nueva»**, no los de «Anterior» (que también están bajo `/v2`):
+
+| Área | Ruta | Qué se puede hacer |
+| --- | --- | --- |
+| Embudos | `/v2/crm/funnels` | Crear, editar (etapas, miembros, días para estancarse) y eliminar, pasando sus oportunidades a otro |
+| Oportunidades | `/v2/crm/deals` | Crear, editar, mover, ganar, perder con motivo, reabrir y eliminar. Campos personalizados: solo lectura |
+| Actividades y notas | `/v2/crm/deals/{id}/activities` y `/notes` | Ver, crear, editar, eliminar y marcar actividades como hechas |
+| Proyectos | `/v2/projects/projects` | Crear, editar, activar la facturación, resumen económico y eliminar |
+| Tareas | `/v2/projects/tasks` | Crear, editar, subtareas, mover de proyecto, ver comentarios y eliminar. Estados, tipos, prioridades y etiquetas salen de los ajustes de la cuenta |
+| Tiempos | `/v2/projects/time-entries` | Registrar, editar, eliminar y volver a enviar los devueltos |
+
+Requisitos y límites de Holded:
+
+- La cuenta debe tener **activados el nuevo CRM y los nuevos Proyectos**; si no, Holded responde 403.
+- Permisos de la clave: `crm:funnels.read/write`, `crm:deals.read/write`, `events` (actividades), `projects:projects.read/write`, `projects:settings.read`, `projects:billing.read/write` y los de contactos y empleados. El resumen económico necesita además los de lectura de facturas y presupuestos de venta y de compras.
+- La clave solo ve los **proyectos visibles para toda la cuenta**, no los privados.
+- El tiempo se registra en proyectos con el **módulo de tiempo** activado y de los que la persona sea miembro. Entra directamente en revisión (o aprobado, si el proyecto no revisa tiempos).
+- Cada usuario solo puede registrar, editar y borrar **su propio** tiempo; lo comprueba el gateway.
+- Holded pone como autor de las notas al titular de la clave; la extensión las firma con el nombre de quien las escribe.
+- La API no permite cambiar la descripción ni las etiquetas de un proyecto, escribir comentarios en tareas ni volver a activar los módulos de trabajo y tiempo.
+
+El gateway sigue aceptando las rutas de la API anterior porque las usa la versión 3.0.0 de la extensión. **Hay que desplegar el gateway antes de publicar la extensión.**
 
 ### Ahorro de llamadas a Holded (licencia: 30.000/mes)
 
 - El gateway mantiene cachés compartidas (proyectos 1 h, tareas abiertas `TASKS_TTL_MIN` min, embudos 30 min, empleados 6 h) y las actualiza "en escritura" sin volver a pedir datos.
-- Las tareas completadas y las oportunidades ganadas/perdidas se cargan solo cuando se piden; los tiempos solo al abrir "Horas por día".
+- Las tareas completadas (de un proyecto o propias) y las oportunidades ganadas/perdidas se cargan solo cuando se piden; los tiempos solo al abrir "Horas por día".
 - Variables opcionales: `DAILY_CALL_LIMIT` (por defecto 1500 llamadas/día) y `TASKS_TTL_MIN` (por defecto 180). Contadores en `GET /api/usage`.
 
 ## Despliegue
@@ -54,7 +74,7 @@ Código: `public/gmail-open.js` (lectura), `src/lib/emailOpportunities.ts` (cons
 2. Desplegar el gateway (`npm run build && npm start`) en Cloud Run con las variables de `.env.example`
    (`HOLDED_API_KEY` como secreto, `ALLOWED_DOMAINS`, `GOOGLE_OAUTH_CLIENT_ID`).
 3. En Google Cloud, crear un cliente OAuth de tipo **Extensión de Chrome** con el ID de la extensión de la Chrome Web Store.
-4. Empaquetar: `GATEWAY_URL=https://… OAUTH_CLIENT_ID=… npm run build` → `segurnube-holded-sync-v3.0.0.zip`.
+4. Empaquetar: `GATEWAY_URL=https://… OAUTH_CLIENT_ID=… npm run build` → `segurnube-holded-sync-v<versión>.zip`.
 5. Subir el ZIP a la Chrome Web Store.
 
 ## Desarrollo local

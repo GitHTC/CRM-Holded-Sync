@@ -30,11 +30,19 @@ const ALLOWED_PATHS: RegExp[] = [
   /^\/v2\/funnels(\/[\w-]+)?$/,
   /^\/v2\/crm\/funnels(\/[\w-]+)?$/,
   /^\/v2\/crm\/deals(\/[\w-]+(\/(move|win|lose|reopen))?)?$/,
+  /^\/v2\/crm\/deals\/[\w-]+\/notes(\/[\w-]+)?$/,
+  /^\/v2\/crm\/deals\/[\w-]+\/activities(\/[\w-]+(\/status)?)?$/,
+  // Proyectos v2 (los que la documentación de Holded marca como «Nueva»)
+  /^\/v2\/projects\/projects(\/[\w-]+(\/(summary|billing\/activate))?)?$/,
+  /^\/v2\/projects\/tasks(\/[\w-]+(\/(transfer|comments))?)?$/,
+  /^\/v2\/projects\/(task-settings|users)$/,
+  /^\/v2\/projects\/time-entries(\/[\w-]+)?$/,
+  // API «Anterior»: la sigue usando la versión 3.0.0 publicada en la Chrome Web Store
   /^\/v2\/leads\/[\w-]+\/(notes|tasks)(\/[\w-]+)?$/,
   /^\/v2\/contacts(\/[\w-]+)?$/,
   /^\/v2\/events$/,
   /^\/v2\/tasks(\/[\w-]+)?$/,
-  /^\/v2\/projects(\/[\w-]+(\/(summary|times(\/[\w-]+)?))?)?$/,
+  /^\/v2\/projects(\/(?!(?:projects|tasks|task-settings|users|time-entries)(?:\/|$))[a-z0-9_-]+(\/(summary|times(\/[\w-]+)?))?)?$/,
   /^\/v2\/employees$/,
   /^\/v2\/project-times$/,
 ];
@@ -85,6 +93,25 @@ class HttpError extends Error {
   constructor(public status: number, message: string) {
     super(message);
   }
+}
+
+const NEW_API = /^\/v2\/(crm|projects\/(projects|tasks|task-settings|users|time-entries))(\/|$)/;
+
+/** Explica al usuario un error de Holded; los 402/403 de la API nueva suelen ser de configuración. */
+function holdedErrorMessage(status: number, text: string, path: string): string {
+  let detail = '';
+  try {
+    const b = JSON.parse(text);
+    detail = b.detail || b.message || b.info || b.title || '';
+  } catch { /* cuerpo no JSON */ }
+  const area = path.startsWith('/v2/crm') ? 'el nuevo CRM' : 'los nuevos Proyectos';
+  if (status === 401) return 'Holded ha rechazado la clave del servidor. Avisa al administrador; tu sesión sigue activa.';
+  if (status === 403 && NEW_API.test(path)) {
+    const scope = /\/activities(\/|$)/.test(path) ? ' (las actividades necesitan además el permiso «events»)' : '';
+    return `Holded ha denegado el acceso. Comprueba que la cuenta tiene activado ${area} y que la clave del servidor tiene los permisos necesarios${scope}.${detail ? ` Holded dice: ${detail}` : ''}`;
+  }
+  if (status === 402 && NEW_API.test(path)) return `El plan de Holded no incluye esta función.${detail ? ` Holded dice: ${detail}` : ''}`;
+  return detail || `Holded respondió ${status}`;
 }
 
 // --- Holded (con la clave del servidor) ---
@@ -177,7 +204,7 @@ async function fetchAllPages(path: string, query: URLSearchParams, kind: string,
     if (cursor) q.set('cursor', cursor);
     const r = await holdedGet(`${HOLDED_BASE}${path}?${q.toString()}`, kind);
     if (!r.ok) {
-      if (page === 0) throw new HttpError(502, `Holded respondió ${r.status}`);
+      if (page === 0) throw new HttpError(502, holdedErrorMessage(r.status, await r.text(), path));
       console.warn(`[gateway] ${kind} truncado en página ${page}`);
       break;
     }
@@ -265,8 +292,100 @@ const isClosed = (t: any) => CLOSED.has(String(t?.status));
 
 // Embudos CRM v2 (1 llamada, 30 min): llevan etapas, miembros y motivos de pérdida.
 const funnelsCache = makeShared<any[]>(30 * 60_000, () => fetchAllPages('/v2/crm/funnels', new URLSearchParams(), 'funnels', 5), 'funnels');
+
+// --- Proyectos v2 -------------------------------------------------------------
+// Mismo criterio de ahorro que arriba: un índice compartido de tareas abiertas y las completadas
+// solo cuando se piden (de un proyecto o de una persona, que aquí Holded sí permite filtrar).
+const ID = '[\\w-]+';
+const P2 = {
+  projects: '/v2/projects/projects',
+  tasks: '/v2/projects/tasks',
+  settings: '/v2/projects/task-settings',
+  users: '/v2/projects/users',
+  times: '/v2/projects/time-entries',
+};
+const FORCE_MIN_AGE = 10 * 60_000; // «Actualizar» no vuelve a leer datos de menos de 10 min
+const p2Projects = makeShared<any[]>(60 * 60_000, () => fetchAllPages(P2.projects, new URLSearchParams(), 'projects-v2'), 'projects-v2');
+const p2Settings = makeShared<any>(60 * 60_000, async () => {
+  const r = await holdedGet(`${HOLDED_BASE}${P2.settings}`, 'task-settings');
+  const text = await r.text();
+  if (!r.ok) throw new HttpError(502, holdedErrorMessage(r.status, text, P2.settings));
+  return JSON.parse(text);
+}, 'task-settings');
+// Solo nombre y si es asignable: el puesto y la jornada no salen del servidor.
+const p2Users = makeShared<any[]>(6 * 60 * 60_000, async () =>
+  (await fetchAllPages(P2.users, new URLSearchParams(), 'users-v2')).map(u => ({ id: u.id, name: u.name, assignable: u.assignable !== false })), 'users-v2');
+const p2OpenTasks = makeShared<any[]>(TASKS_TTL, () => fetchAllPages(P2.tasks, new URLSearchParams({ open: 'true' }), 'tasks-v2', 300), 'tasks-v2');
+
+async function doneStatusIds(): Promise<Set<string>> {
+  const { data } = await p2Settings.get();
+  return new Set((data?.statuses || []).filter((s: any) => s.kind === 'done').map((s: any) => String(s.id)));
+}
+const p2DoneTasks = new Map<string, ReturnType<typeof makeShared<any[]>>>();
+function doneTasksFor(filter: 'project_id' | 'assignee_id', value: string) {
+  const key = `${filter}:${value}`;
+  let c = p2DoneTasks.get(key);
+  if (!c) {
+    if (p2DoneTasks.size > 300) p2DoneTasks.clear();
+    c = makeShared<any[]>(30 * 60_000, async () => {
+      const [done, all] = await Promise.all([doneStatusIds(), fetchAllPages(P2.tasks, new URLSearchParams({ [filter]: value }), 'tasks-v2-done')]);
+      return all.filter(t => done.has(String(t.status)));
+    }, 'tasks-v2-done');
+    p2DoneTasks.set(key, c);
+  }
+  return c;
+}
+
+/** Coloca una tarea en las cachés que le corresponden y la quita de las demás. */
+function placeTaskV2(task: any, closed: boolean) {
+  const id = String(task.id);
+  const without = (d: any[]) => d.filter(t => String(t.id) !== id);
+  const merge = (d: any[]) => (d.some(t => String(t.id) === id) ? d.map(t => (String(t.id) === id ? { ...t, ...task } : t)) : [...d, task]);
+  p2OpenTasks.patch(d => (closed ? without(d) : merge(d)));
+  for (const [key, c] of p2DoneTasks) {
+    const [filter, value] = key.split(':');
+    const belongs = filter === 'project_id' ? String(task.project_id) === value : (task.assignee_ids || []).map(String).includes(value);
+    c.patch(d => (closed && belongs ? merge(d) : without(d)));
+  }
+}
+const allTaskCachesV2 = () => [p2OpenTasks, ...p2DoneTasks.values()];
+
+/** Mantiene al día las cachés tras una escritura correcta en Proyectos v2. */
+async function syncCachesV2(method: string, path: string, body: any, responseText: string) {
+  if (path.startsWith(P2.projects)) { p2Projects.invalidate(); return; }
+  if (!path.startsWith(P2.tasks)) return;
+  const [, , , , id, action] = path.split('/');
+  if (method === 'POST' && !id) {
+    // Holded solo devuelve el id: se lee la tarea para conocer su estado y número definitivos
+    let newId = '';
+    try { newId = String(JSON.parse(responseText).id || ''); } catch { /* sin id */ }
+    const r = newId ? await holdedGet(`${HOLDED_BASE}${P2.tasks}/${newId}`, 'tasks-v2') : null;
+    if (!r?.ok) { p2OpenTasks.expire(); return; }
+    const task: any = await r.json();
+    placeTaskV2({ ...task, description: null, subtasks: null }, (await doneStatusIds()).has(String(task.status)));
+  } else if (method === 'DELETE') {
+    for (const c of allTaskCachesV2()) c.patch(d => d.filter(t => String(t.id) !== id && String(t.parent_id) !== id));
+  } else if (action === 'transfer') {
+    const project_id = body?.to_project_id;
+    p2OpenTasks.patch(d => d.map(t => (String(t.id) === id || String(t.parent_id) === id ? { ...t, project_id } : t)));
+    p2DoneTasks.clear();
+    p2OpenTasks.expire(); // Holded puede quitar responsables al mover: se vuelve a leer detrás
+  } else if (method === 'PATCH') {
+    const known = allTaskCachesV2().flatMap(c => c.peek() || []).find(t => String(t.id) === id);
+    if (!known) { p2OpenTasks.expire(); return; }
+    const patch: any = {};
+    for (const k of ['name', 'status', 'type', 'assignee_ids', 'priority', 'tags', 'start_date', 'due_date', 'estimated_hours', 'parent_id']) {
+      if (body && k in body) patch[k] = body[k];
+    }
+    const next = { ...known, ...patch };
+    placeTaskV2(next, (await doneStatusIds()).has(String(next.status)));
+  }
+}
+
 let lastForced = 0; // el botón "Actualizar" solo fuerza una recarga completa cada 10 min
 
+
+const holdedUserId = (e: any) => String(e.holded_user_id || e.holdedUserId || e.id);
 
 interface AuthedRequest extends Request {
   userEmail?: string;
@@ -305,7 +424,7 @@ export function createGateway(): Router {
       email: req.userEmail,
       name: e.full_name || e.fullName || `${e.name || ''} ${e.last_name || ''}`.trim(),
       employeeId: e.id,
-      holdedUserId: e.holded_user_id || e.holdedUserId || e.id,
+      holdedUserId: holdedUserId(e),
     });
   });
 
@@ -314,7 +433,7 @@ export function createGateway(): Router {
     res.json({
       day: usage.day, today: usage.today, dailyLimit: dailyLimit(),
       month: usage.month, monthTotal: usage.monthTotal, byKind: usage.byKind,
-      tasksCacheAgeMin: (openTasksCache.age() ?? -60000) / 60000,
+      tasksCacheAgeMin: (p2OpenTasks.age() ?? openTasksCache.age() ?? -60000) / 60000,
       note: 'Contadores en memoria de esta instancia; el total oficial está en Holded.',
     });
   });
@@ -340,6 +459,32 @@ export function createGateway(): Router {
       const myIds = new Set<string>(
         [req.employee?.id, req.employee?.holded_user_id, req.employee?.holdedUserId].filter(Boolean).map(String)
       );
+
+      // ---- Proyectos v2: lecturas desde las cachés compartidas ----
+      if (isGet && noCursor && [P2.projects, P2.tasks, P2.settings, P2.users].includes(path)) {
+        const force = (c: { age(): number | null }) => query.get('refresh') === '1' && (c.age() ?? 0) > FORCE_MIN_AGE;
+        const list = (items: any[], at: number) => res.json({ items, has_more: false, cursor: null, cached_at: at });
+        if (path === P2.settings) return res.json((await p2Settings.get(force(p2Settings))).data);
+        if (path === P2.users) { const { data, at } = await p2Users.get(); return list(data, at); }
+        if (path === P2.projects) { const { data, at } = await p2Projects.get(force(p2Projects)); return list(data, at); }
+
+        // Tareas: filtros propios del gateway (mine, only_done, refresh) además de project_id y parent_id
+        const pid = query.get('project_id');
+        const parent = query.get('parent_id');
+        const mine = query.get('mine') === '1';
+        const onlyDone = query.get('only_done') === '1';
+        if (onlyDone && !pid && !mine) return res.status(400).json({ message: 'Las tareas completadas se piden por proyecto o por persona' });
+        const source = !onlyDone ? p2OpenTasks
+          : pid ? doneTasksFor('project_id', pid)
+          : doneTasksFor('assignee_id', holdedUserId(req.employee));
+        const [{ data: pool, at }, { data: projects }] = await Promise.all([source.get(!onlyDone && force(p2OpenTasks)), p2Projects.get()]);
+        const live = new Set(projects.map(p => String(p.id)));
+        return list(pool
+          .filter(t => (pid ? String(t.project_id) === pid : live.has(String(t.project_id))))
+          .filter(t => !parent || String(t.parent_id) === parent)
+          .filter(t => !mine || (t.assignee_ids || []).some((a: any) => myIds.has(String(a))))
+          .map(t => ({ ...t, closed: onlyDone })), at);
+      }
 
       // Proyectos: activos y completados no archivados (caché compartida 1 h).
       if (isGet && path === '/v2/projects' && noCursor) {
@@ -400,7 +545,33 @@ export function createGateway(): Router {
         }
         delete b.userId;
         if (asked.length > 0 || req.method === 'POST') {
-          b.user_id = String(req.employee.holded_user_id || req.employee.holdedUserId || req.employee.id);
+          b.user_id = holdedUserId(req.employee);
+        }
+      }
+
+      // Tiempos v2: se registran siempre a nombre propio y solo se cambian o borran los propios.
+      if (isWrite && path.startsWith(P2.times)) {
+        const b = req.body;
+        if (hasBody && (!b || typeof b !== 'object' || Array.isArray(b))) {
+          return res.status(400).json({ message: 'Registro de tiempo no válido' });
+        }
+        const entryIds: string[] = path === `${P2.times}/submit` ? (Array.isArray(b?.ids) ? b.ids.map(String) : [])
+          : path === P2.times ? [] : [path.split('/')[4]];
+        if (path === P2.times) {
+          if (b.user_id && !myIds.has(String(b.user_id))) {
+            return res.status(403).json({ message: 'Solo puedes registrar tiempo a tu nombre' });
+          }
+          b.user_id = holdedUserId(req.employee);
+        } else if (entryIds.length === 0 || entryIds.length > 20 || entryIds.some(id => !new RegExp(`^${ID}$`).test(id))) {
+          return res.status(400).json({ message: 'Registro de tiempo no válido' });
+        }
+        for (const id of entryIds) {
+          const r = await holdedGet(`${HOLDED_BASE}${P2.times}/${id}`, 'times-v2');
+          const text = await r.text();
+          if (!r.ok) return res.status(r.status === 401 ? 502 : r.status).json({ message: holdedErrorMessage(r.status, text, path) });
+          if (!myIds.has(String(JSON.parse(text).user_id))) {
+            return res.status(403).json({ message: 'Solo puedes cambiar o eliminar tus propios registros de tiempo' });
+          }
         }
       }
 
@@ -429,8 +600,17 @@ export function createGateway(): Router {
         });
       }
 
-      // Una escritura mantiene las cachés al día sin volver a recorrer Holded.
-      if (isWrite && upstream.ok) {
+      if (!upstream.ok && NEW_API.test(path)) {
+        return res.status(upstream.status).json({ message: holdedErrorMessage(upstream.status, text, path) });
+      }
+
+      if (isWrite && upstream.ok && NEW_API.test(path) && !path.startsWith('/v2/crm')) {
+        // La escritura ya está hecha: un fallo al actualizar la caché no debe parecer un error al guardar
+        await syncCachesV2(req.method, path, req.body, text).catch(e => {
+          console.warn('[gateway] caché de Proyectos v2 sin actualizar:', e?.message);
+          p2OpenTasks.expire();
+        });
+      } else if (isWrite && upstream.ok) { // API anterior y embudos: cachés al día sin volver a recorrer Holded
         let body: any = null;
         try { body = JSON.parse(text); } catch { /* sin cuerpo */ }
         if (/^\/v2\/tasks/.test(path)) {

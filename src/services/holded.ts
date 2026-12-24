@@ -790,49 +790,10 @@ export const projectsService = {
       body: JSON.stringify(payload)
     });
 
-    // Holded API v2 returns 201 { id: "" } without saving if user_id is a Team Employee ID
-    // instead of a Holded Account/Project User ID. Detect and resolve automatically.
+    // Holded responde 201 { id: "" } SIN guardar nada si el usuario no es válido para el proyecto.
+    // No se reintenta con otra persona: se avisa para que no se pierda el tiempo sin saberlo.
     if (!res || !res.id || String(res.id).trim() === '') {
-      try {
-        const [proj, empsRes] = await Promise.all([
-          fetchHolded(`${BASE_URL}/v2/projects/${projectId}`, apiKey).catch(() => null),
-          fetchHolded(`${BASE_URL}/v2/employees?limit=100`, apiKey).catch(() => null)
-        ]);
-
-        const emps = empsRes && empsRes.items ? empsRes.items : (Array.isArray(empsRes) ? empsRes : []);
-        const matchedEmp = emps.find((e: any) => e.id === payload.user_id || e.holded_user_id === payload.user_id);
-
-        let fallbackUserId: string | null = null;
-        if (matchedEmp && matchedEmp.holded_user_id && matchedEmp.holded_user_id !== payload.user_id) {
-          fallbackUserId = matchedEmp.holded_user_id;
-        }
-
-        if (!fallbackUserId && proj && proj.users && typeof proj.users === 'object') {
-          const userIds = Object.keys(proj.users);
-          if (matchedEmp) {
-            const empNameLower = (matchedEmp.full_name || matchedEmp.name || '').toLowerCase().trim();
-            const matchingProjUid = userIds.find(uid => {
-              const pUserName = (proj.users[uid]?.name || '').toLowerCase().trim();
-              return pUserName && empNameLower && (pUserName.includes(empNameLower) || empNameLower.includes(pUserName));
-            });
-            if (matchingProjUid) fallbackUserId = matchingProjUid;
-          }
-          if (!fallbackUserId && userIds.length > 0) {
-            fallbackUserId = userIds[0];
-          }
-        }
-
-        if (fallbackUserId && fallbackUserId !== payload.user_id) {
-          const retryPayload = { ...payload, user_id: fallbackUserId };
-          const retryRes = await fetchHolded(`${BASE_URL}/v2/projects/${projectId}/times`, apiKey, {
-            method: "POST",
-            body: JSON.stringify(retryPayload)
-          });
-          return { ...retryRes, resolvedUserId: fallbackUserId };
-        }
-      } catch (e) {
-        console.warn("Fallback user_id resolution for addTimeTracking failed:", e);
-      }
+      throw new Error('Holded no ha guardado el tiempo. Comprueba que tu empleado está vinculado a un usuario de Holded con acceso a este proyecto.');
     }
 
     return { ...res, resolvedUserId: payload.user_id };

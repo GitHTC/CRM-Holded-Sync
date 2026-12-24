@@ -387,6 +387,23 @@ export function createGateway(): Router {
       if (isWrite && usage.today >= dailyLimit() * 1.2) {
         return res.status(429).json({ message: 'Límite diario de llamadas a Holded alcanzado' });
       }
+
+      // Tiempos: cada usuario solo puede imputar a su propio nombre.
+      if (hasBody && /^\/v2\/(projects\/[\w-]+\/times|project-times)(\/|$)/.test(path)) {
+        const b = req.body;
+        if (!b || typeof b !== 'object' || Array.isArray(b)) {
+          return res.status(400).json({ message: 'Registro de tiempo no válido' });
+        }
+        const asked = [b.user_id, b.userId].filter(v => v !== undefined && v !== null && v !== '');
+        if (asked.some(v => !myIds.has(String(v)))) {
+          return res.status(403).json({ message: 'Solo puedes registrar tiempo a tu nombre' });
+        }
+        delete b.userId;
+        if (asked.length > 0 || req.method === 'POST') {
+          b.user_id = String(req.employee.holded_user_id || req.employee.holdedUserId || req.employee.id);
+        }
+      }
+
       countCall(isWrite ? 'write' : 'proxy');
       // Los listados de ventanas de tiempo pasan tal cual (una página por llamada, máx. 100).
       if (isGet && /^\/v2\/(project-times|crm\/deals)$/.test(path) && !(Number(query.get('limit')) > 0)) {
@@ -402,6 +419,15 @@ export function createGateway(): Router {
         body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
       });
       const text = await upstream.text();
+
+      // Un 401 de Holded es un problema de la clave del servidor, no de la sesión del usuario:
+      // si se reenviara tal cual, la extensión cerraría la sesión.
+      if (upstream.status === 401) {
+        console.error('[gateway] Holded rechaza HOLDED_API_KEY (401)');
+        return res.status(502).json({
+          message: 'Holded ha rechazado la clave del servidor. Avisa al administrador; tu sesión sigue activa.',
+        });
+      }
 
       // Una escritura mantiene las cachés al día sin volver a recorrer Holded.
       if (isWrite && upstream.ok) {

@@ -124,7 +124,7 @@ function mapLeadToDealPayload(l: any): any {
   if (l.stageId !== undefined) p.stage_id = l.stageId;
   if (l.value !== undefined && l.value !== '') p.amount = String(Number(l.value) || 0);
   if (l.currency !== undefined) p.currency = l.currency;
-  if (l.dueDate !== undefined) p.expected_close_date = l.dueDate ? new Date(l.dueDate).toISOString() : null;
+  if (l.dueDate !== undefined) p.expected_close_date = l.dueDate ? String(l.dueDate).slice(0, 10) : null;
   if (l.ownerId !== undefined) p.owner_id = l.ownerId || null;
   if (l.companyId !== undefined) p.company_id = l.companyId || null;
   if (l.personId !== undefined) p.person_id = l.personId || null;

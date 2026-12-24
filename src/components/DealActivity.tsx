@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Calendar, MapPin, Pencil, Pin, Plus, Trash2, User } from 'lucide-react';
 import { useAppContext } from '../context/AppContext';
 import { crmService, type DealActivity, type DealActivityInput, type DealNote } from '../services/holded';
-import { formatSafeDate, toDateInputValue } from '../lib/dateUtils';
+import { formatSafeDate, toDateInputValue, toHoldedDateTime, toHoldedUtcMidnight } from '../lib/dateUtils';
 import { sanitizeHtml, stripHtml } from '../lib/format';
 import { ErrorBox, Field, inputCls } from './ui';
 
@@ -135,9 +135,9 @@ type ActivityFormData = ReturnType<typeof activityForm>;
 
 function toInput(f: ActivityFormData, original: DealActivity | null): DealActivityInput {
   const endDay = f.endDay || f.startDay;
-  const iso = (day: string, time: string) => new Date(`${day}T${time}`).toISOString();
+  const iso = (day: string, time: string) => toHoldedDateTime(new Date(`${day}T${time}`));
   const times = f.allDay
-    ? { start_date_time: `${f.startDay}T00:00:00Z`, end_date_time: new Date(Date.parse(`${endDay}T00:00:00Z`) + DAY).toISOString() }
+    ? { start_date_time: toHoldedUtcMidnight(f.startDay), end_date_time: toHoldedUtcMidnight(endDay, 1) }
     : { start_date_time: iso(f.startDay, f.start), end_date_time: f.end ? iso(endDay, f.end) : null };
   return {
     title: f.title.trim(),
@@ -166,7 +166,7 @@ function Activities({ dealId, contactId, people }: { dealId: string; contactId: 
     if (!editing) return;
     const input = toInput(editing.form, editing.original);
     if (!input.title) return setFormError('La actividad necesita un título');
-    if (input.end_date_time && input.end_date_time <= input.start_date_time) return setFormError('El fin debe ser posterior al inicio');
+    if (input.end_date_time && Date.parse(input.end_date_time) <= Date.parse(input.start_date_time)) return setFormError('El fin debe ser posterior al inicio');
     setFormError(null);
     const { original } = editing;
     const saved = await run(() => original

@@ -5,6 +5,15 @@ import { X, CheckSquare, Trash2, Calendar, AlertCircle, Check } from 'lucide-rea
 import { toDateInputValue } from '../lib/dateUtils';
 import { stripHtml } from '../lib/format';
 
+// Mismos valores que usan el alta de tareas, el resto de vistas y la caché del gateway
+const TASK_STATUSES = [
+  { id: 'new', label: 'Por hacer' },
+  { id: 'in_progress', label: 'En progreso' },
+  { id: 'done', label: 'Completada' }
+];
+const LEGACY_STATUS: Record<string, string> = { todo: 'new', completed: 'done' };
+const OTHER_STATUS_LABELS: Record<string, string> = { verified: 'Verificada', rejected: 'Rechazada', duplicate: 'Duplicada' };
+
 interface EditTaskModalProps {
   task: any;
   onClose: () => void;
@@ -19,7 +28,7 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
     description: stripHtml(task.description || ''),
     dueDate: toDateInputValue(task.dueDate || task.due_date),
     priority: task.priority !== undefined ? Number(task.priority) : 0,
-    status: task.status || 'todo'
+    status: LEGACY_STATUS[task.status] || task.status || 'new'
   });
   // El índice compartido de tareas no incluye la descripción: se pide la tarea completa
   // (1 llamada) para no sobrescribirla con un texto vacío al guardar.
@@ -165,9 +174,11 @@ export function EditTaskModal({ task, onClose, onUpdated, onDeleted }: EditTaskM
                 onChange={e => setFormData({ ...formData, status: e.target.value })}
                 className="w-full border border-gray-200 rounded-xl px-3 py-2 text-xs font-medium bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
               >
-                <option value="todo">Por hacer</option>
-                <option value="in_progress">En progreso</option>
-                <option value="completed">Completada</option>
+                {TASK_STATUSES.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
+                {/* Otros estados de Holded se conservan si no se cambian */}
+                {!TASK_STATUSES.some(s => s.id === formData.status) && (
+                  <option value={formData.status}>{OTHER_STATUS_LABELS[formData.status] || formData.status}</option>
+                )}
               </select>
             </div>
             <div>

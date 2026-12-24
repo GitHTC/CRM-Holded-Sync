@@ -4,6 +4,9 @@ import { useAppContext } from '../context/AppContext';
 import { Spinner } from './Spinner';
 import { ContactsDirectoryModal } from './ContactsDirectoryModal';
 import { FunnelManagerModal } from './FunnelManagerModal';
+import { EmailOpportunitiesCard } from './EmailOpportunitiesCard';
+import { cleanSubject, externalPeople, useOpenEmail } from '../lib/openEmail';
+import { useEmailOpportunities } from '../lib/emailOpportunities';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { formatSafeDate, parseSafeDate } from '../lib/dateUtils';
@@ -20,8 +23,25 @@ const ACTIVITY_TYPES = [
   { id: 'nota', name: 'Nota', icon: StickyNote, color: 'bg-yellow-500' },
 ];
 
+const EMPTY_CONTACT = {
+  name: '',
+  trade_name: '',
+  email: '',
+  phone: '',
+  mobile: '',
+  code: '',
+  vat_number: '',
+  website: '',
+  isperson: true,
+  type: 'client',
+  address: '',
+  city: '',
+  postal_code: '',
+  province: ''
+};
+
 export function CRMView() {
-  const { holdedApiKey, holdedUserId } = useAppContext();
+  const { holdedApiKey, holdedUserId, profile } = useAppContext();
   const [funnels, setFunnels] = useState<any[]>([]);
   const [leads, setLeads] = useState<any[]>([]);
   const [contacts, setContacts] = useState<any[]>([]);
@@ -48,33 +68,35 @@ export function CRMView() {
   const [isContactsDirectoryOpen, setIsContactsDirectoryOpen] = useState(false);
 
   const [isCreatingContact, setIsCreatingContact] = useState(false);
-  const [newContact, setNewContact] = useState({ 
-    name: '', 
-    trade_name: '',
-    email: '', 
-    phone: '', 
-    mobile: '',
-    code: '', 
-    vat_number: '',
-    website: '',
-    isperson: true,
-    type: 'client',
-    address: '',
-    city: '',
-    postal_code: '',
-    province: ''
-  });
+  const [newContact, setNewContact] = useState(EMPTY_CONTACT);
 
   const [selectedLead, setSelectedLead] = useState<any>(null);
   const [isEditingLead, setIsEditingLead] = useState(false);
   const [editLeadData, setEditLeadData] = useState<any>({ name: '', value: 0, dueDate: '', ownerId: '', probability: '', hot: false, tags: '' });
   const [statusUpdating, setStatusUpdating] = useState<number | null>(null);
 
+  const [isSavingLead, setIsSavingLead] = useState(false);
+
+  // Correo abierto en Gmail: contacto elegido (por defecto, el remitente externo más reciente)
+  const openEmail = useOpenEmail();
+  const emailPeople = externalPeople(openEmail, profile?.email || '');
+  const [pickedPerson, setPickedPerson] = useState<{ threadId: string; email: string } | null>(null);
+  const emailPerson = (pickedPerson?.threadId === openEmail?.threadId && emailPeople.find(p => p.email === pickedPerson?.email)) || emailPeople[0] || null;
+  const emailOpportunities = useEmailOpportunities(holdedApiKey, emailPerson?.email ?? null);
+
+  // Cambios sobre oportunidades existentes: a la lista del embudo y a la del correo abierto
+  const updateLeads = (fn: (list: any[]) => any[]) => {
+    setLeads(fn);
+    emailOpportunities.update(d => ({ ...d, deals: fn(d.deals) }));
+  };
+
   const [stagesOrder, setStagesOrder] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     if (!holdedApiKey) return;
     const query = contactSearch.trim();
+    // Contacto ya elegido: no hace falta gastar llamadas en buscarlo otra vez
+    if (query && newLead.contactId && contactSearch === newLead.contactName) return;
 
     const timer = setTimeout(async () => {
       setIsSearchingContacts(true);
@@ -238,7 +260,7 @@ export function CRMView() {
     if (isChangingStage) {
       try {
         await crmService.updateLeadStage(holdedApiKey, draggedLeadId, stageId);
-        setLeads(prev => prev.map(l => l.id === draggedLeadId ? { ...l, stageId } : l));
+        updateLeads(prev => prev.map(l => l.id === draggedLeadId ? { ...l, stageId } : l));
         if (selectedLead?.id === draggedLeadId) {
           setSelectedLead(prev => ({ ...prev, stageId }));
         }
@@ -323,7 +345,7 @@ export function CRMView() {
     if (!holdedApiKey) return;
     try {
       await crmService.updateLeadStage(holdedApiKey, leadId, stageId);
-      setLeads(prev => prev.map(l => l.id === leadId ? { ...l, stageId } : l));
+      updateLeads(prev => prev.map(l => l.id === leadId ? { ...l, stageId } : l));
       if (selectedLead?.id === leadId) setSelectedLead(prev => ({...prev, stageId}));
     } catch(e) {
       alert("Error actualizando etapa");
@@ -334,7 +356,7 @@ export function CRMView() {
     if (!holdedApiKey || !window.confirm('¿Seguro que deseas eliminar esta oportunidad?')) return;
     try {
       await crmService.deleteLead(holdedApiKey, leadId);
-      setLeads(prev => prev.filter(l => l.id !== leadId));
+      updateLeads(prev => prev.filter(l => l.id !== leadId));
       if (selectedLead?.id === leadId) setSelectedLead(null);
     } catch(e) {
       alert("Error eliminando lead");
@@ -356,7 +378,7 @@ export function CRMView() {
       };
       const updated = await crmService.updateLead(holdedApiKey, selectedLead.id, payload);
       const merged = { ...selectedLead, ...(updated && updated.id ? updated : { ...payload, userId: payload.ownerId }) };
-      setLeads(prev => prev.map(l => l.id === selectedLead.id ? merged : l));
+      updateLeads(prev => prev.map(l => l.id === selectedLead.id ? merged : l));
       setSelectedLead(merged);
       setIsEditingLead(false);
     } catch (e: any) {
@@ -379,7 +401,7 @@ export function CRMView() {
   };
 
   const applyLeadChange = (id: string, patch: any) => {
-    setLeads(prev => prev.map(l => l.id === id ? { ...l, ...patch } : l));
+    updateLeads(prev => prev.map(l => l.id === id ? { ...l, ...patch } : l));
     setSelectedLead((prev: any) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
   };
 
@@ -463,6 +485,9 @@ export function CRMView() {
         setContactSearch(newContact.name);
         setIsCreatingContact(false);
         setShowContactDropdown(false);
+        setNewContact(EMPTY_CONTACT);
+        const createdEmail = newContact.email.trim().toLowerCase();
+        emailOpportunities.update((d, email) => email === createdEmail ? { ...d, contacts: [...d.contacts, createdContact] } : d);
       } else {
         alert("Error al guardar el contacto en Holded.");
       }
@@ -473,10 +498,11 @@ export function CRMView() {
 
   const handleCreateLead = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!holdedApiKey || !selectedFunnel) return;
+    if (!holdedApiKey || !selectedFunnel || isSavingLead) return;
     const firstStage = currentFunnelInfo?.stages?.[0]?.stageId || '';
     const isMember = (currentFunnelInfo?.members || []).some((m: any) => m.id === (newLead.ownerId || holdedUserId));
     try {
+      setIsSavingLead(true);
       const created = await crmService.createLead(holdedApiKey, {
         name: newLead.name || newLead.contactName,
         funnelId: selectedFunnel,
@@ -484,17 +510,46 @@ export function CRMView() {
         value: newLead.value === '' ? 0 : Number(newLead.value),
         dueDate: newLead.dueDate || null,
         ownerId: newLead.ownerId || (isMember ? holdedUserId : null),
+        contactName: newLead.contactName,
         ...(newLead.contactIsPerson ? { personId: newLead.contactId } : { companyId: newLead.contactId })
       });
       // Se añade a la lista sin volver a descargar el CRM
-      if (created && created.id) setLeads(prev => [created, ...prev]);
-      else await loadData();
+      setLeads(prev => [created, ...prev]);
+      emailOpportunities.update(d => d.contacts.some(c => c.id === created.companyId || c.id === created.personId)
+        ? { ...d, deals: [created, ...d.deals] }
+        : d);
       setIsCreating(false);
       setNewLead({ name: '', value: '', contactId: '', contactName: '', contactIsPerson: false, dueDate: '', ownerId: '' });
       setContactSearch('');
     } catch(e: any) {
       alert("Error creando oportunidad: " + (e?.message || ''));
+    } finally {
+      setIsSavingLead(false);
     }
+  };
+
+  // Alta desde el correo abierto: se rellena el formulario y el usuario revisa y confirma
+  const startLeadFromEmail = (contact: any | null) => {
+    setNewLead({
+      ...newLead,
+      name: cleanSubject(openEmail?.subject || ''),
+      contactId: contact?.id || '',
+      contactName: contact?.name || '',
+      contactIsPerson: Boolean(contact?.isPerson ?? contact?.isperson)
+    });
+    setContactSearch(contact?.name || '');
+    setShowContactDropdown(false);
+    setIsCreating(true);
+    if (!contact && emailPerson) {
+      setNewContact({ ...EMPTY_CONTACT, name: emailPerson.name || emailPerson.email, email: emailPerson.email, type: 'lead' });
+      setIsCreatingContact(true);
+    }
+  };
+
+  // El detalle toma etapas y miembros del embudo activo, así que se cambia al de la oportunidad
+  const openLeadFromEmail = (lead: any) => {
+    if (funnels.some(f => f.id === lead.funnelId)) setSelectedFunnel(lead.funnelId);
+    openLead(lead);
   };
 
   const currentFunnelInfo = funnels.find(f => f.id === selectedFunnel);
@@ -577,6 +632,22 @@ export function CRMView() {
 
   return (
     <div className="p-4 pb-1 space-y-3 h-full flex flex-col bg-gray-50/50">
+      {emailPerson && (
+        <EmailOpportunitiesCard
+          people={emailPeople}
+          selected={emailPerson}
+          onSelect={email => setPickedPerson({ threadId: openEmail!.threadId, email })}
+          contacts={emailOpportunities.data?.contacts ?? null}
+          deals={emailOpportunities.data?.deals ?? []}
+          funnels={funnels}
+          loading={emailOpportunities.loading}
+          error={emailOpportunities.error}
+          onReload={emailOpportunities.reload}
+          onOpenDeal={openLeadFromEmail}
+          onNewDeal={startLeadFromEmail}
+          onNewContact={() => startLeadFromEmail(null)}
+        />
+      )}
       <div className="flex justify-between items-center bg-white p-3 rounded-lg border border-gray-200 shadow-sm relative z-10 gap-2 flex-wrap">
         <div className="flex items-center gap-2 flex-1 min-w-[280px]">
           {/* Funnel Selector */}
@@ -753,7 +824,8 @@ export function CRMView() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto -mx-4 px-4 pb-1">
+      {/* Con la tarjeta del correo, el panel hace scroll en vez de aplastar el tablero */}
+      <div className={cn("flex-1 overflow-auto -mx-4 px-4 pb-1", emailPerson && "min-h-60")}>
         {viewMode === 'list' ? (
           <div className="space-y-2">
             {currentLeads.length === 0 ? (
@@ -956,10 +1028,10 @@ export function CRMView() {
                             <button
                               type="button"
                               onClick={() => {
-                                setNewContact(prev => ({
-                                  ...prev,
+                                setNewContact({
+                                  ...EMPTY_CONTACT,
                                   name: contactSearch,
-                                }));
+                                });
                                 setIsCreatingContact(true);
                                 setShowContactDropdown(false);
                               }}
@@ -1007,10 +1079,10 @@ export function CRMView() {
                             <button
                               type="button"
                               onClick={() => {
-                                setNewContact(prev => ({
-                                  ...prev,
+                                setNewContact({
+                                  ...EMPTY_CONTACT,
                                   name: contactSearch,
-                                }));
+                                });
                                 setIsCreatingContact(true);
                                 setShowContactDropdown(false);
                               }}
@@ -1022,6 +1094,17 @@ export function CRMView() {
                         )}
                     </div>
                  )}
+               </div>
+               <div>
+                 <label htmlFor="new-lead-funnel" className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Embudo</label>
+                 <select
+                   id="new-lead-funnel"
+                   value={selectedFunnel}
+                   onChange={e => { setSelectedFunnel(e.target.value); setNewLead({...newLead, ownerId: ''}); }}
+                   className="w-full border border-gray-200 rounded-xl px-3 py-2.5 text-sm"
+                 >
+                   {funnels.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                 </select>
                </div>
                <div>
                   <label className="block text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-1.5">Valor (€)</label>
@@ -1044,8 +1127,8 @@ export function CRMView() {
                    </select>
                  </div>
                </div>
-               <button type="submit" disabled={!newLead.contactId} className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-lg hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
-                 <Check size={16} /> Crear Oportunidad
+               <button type="submit" disabled={!newLead.contactId || isSavingLead} className="w-full bg-blue-600 text-white py-3.5 rounded-xl font-bold text-sm shadow-lg hover:bg-blue-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
+                 <Check size={16} /> {isSavingLead ? 'Creando…' : 'Crear Oportunidad'}
                </button>
              </form>
           </div>

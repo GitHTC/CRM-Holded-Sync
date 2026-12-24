@@ -25,6 +25,18 @@ Al enviar un correo, la extensión propone imputar tiempo a una tarea de Holded:
 
 Código: `public/gmail-send.js` (detección) y `src/components/QuickLogView.tsx` (formulario).
 
+## Oportunidades del correo abierto (Gmail, v3.2)
+
+Con un correo abierto en Gmail y el panel en la pestaña *CRM*, la extensión busca en Holded el contacto del correo y muestra sus oportunidades de todos los embudos (abiertas, ganadas y perdidas):
+
+- El contacto es el participante más reciente que no sea de tu dominio; si hay varios, se elige en un desplegable.
+- **Nueva oportunidad** abre el formulario con el contacto y el asunto rellenados. Nada se crea hasta confirmarlo.
+- Si ningún contacto de Holded tiene ese correo, se ofrece crearlo antes. Holded busca por **coincidencia exacta** del correo.
+- Consumo: 1 llamada para buscar el contacto y 1 por cada contacto encontrado (máx. 3). Se reutiliza 10 min y no se consulta con el panel cerrado.
+- Solo se leen direcciones, nombres y asunto, nunca el cuerpo del correo.
+
+Código: `public/gmail-open.js` (lectura), `src/lib/emailOpportunities.ts` (consulta) y `src/components/EmailOpportunitiesCard.tsx` (tarjeta).
+
 ## CRM v2 y Proyectos v2 (v3.1)
 
 - CRM usa **Embudos v2 y Oportunidades v2** (`/v2/crm/funnels`, `/v2/crm/deals`): crear/editar/borrar embudos y etapas, mover, ganar, perder (con motivo), reabrir y eliminar oportunidades; responsable, cierre previsto, probabilidad, etiquetas y "caliente".

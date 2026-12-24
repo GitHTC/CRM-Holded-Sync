@@ -580,6 +580,17 @@ export const contactsService = {
     (items as any).hasMore = false;
     return items;
   },
+  // El filtro `email` de Holded es por coincidencia exacta. Se vuelve a comprobar aquí para no
+  // atribuir al correo un contacto ajeno si la API ignorase el filtro.
+  findByEmail: async (apiKey: string, email: string): Promise<any[]> => {
+    const wanted = email.trim().toLowerCase();
+    const res = await fetchHolded(`${BASE_URL}/v2/contacts?limit=20&email=${encodeURIComponent(wanted)}`, apiKey);
+    const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items
+      .filter(c => [c.email, ...(Array.isArray(c.extra_emails) ? c.extra_emails : [])]
+        .some(e => String(e?.email ?? e ?? '').trim().toLowerCase() === wanted))
+      .map(mapContactToV1);
+  },
   createContact: async (apiKey: string, contact: any) => {
     return fetchHolded(`${BASE_URL}/v2/contacts`, apiKey, {
       method: 'POST',
@@ -653,11 +664,29 @@ export const crmService = {
   },
   getLead: async (apiKey: string, dealId: string) =>
     mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey)),
-  createLead: async (apiKey: string, lead: any) =>
-    mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals`, apiKey, {
+  // Oportunidades en las que el contacto es la persona o la empresa, en cualquier embudo y estado (1 llamada).
+  getLeadsByContact: async (apiKey: string, contactId: string): Promise<any[]> => {
+    const res = await fetchHolded(`${BASE_URL}/v2/crm/deals?limit=100&contact_id=${encodeURIComponent(contactId)}`, apiKey);
+    const items: any[] = res && res.items ? res.items : (Array.isArray(res) ? res : []);
+    return items.map(mapDealToLead);
+  },
+  // Holded solo devuelve el id de la oportunidad creada: se lee después para tener todos sus datos.
+  createLead: async (apiKey: string, lead: any) => {
+    const payload = mapLeadToDealPayload(lead);
+    const created = await fetchHolded(`${BASE_URL}/v2/crm/deals`, apiKey, {
       method: 'POST',
-      body: JSON.stringify(mapLeadToDealPayload(lead))
-    })),
+      body: JSON.stringify(payload)
+    });
+    // fetchHolded convierte un 404 (embudo, responsable o contacto inexistente) en una lista vacía
+    if (!created?.id) throw new Error('Holded no encontró el embudo, el responsable o el contacto indicado');
+    const deal = await fetchHolded(`${BASE_URL}/v2/crm/deals/${created.id}`, apiKey).catch(() => null);
+    // Ya está creada: si falla la lectura se muestra lo enviado, sin dar error (evita duplicados al reintentar)
+    if (!deal?.id) {
+      const contact = { id: lead.companyId || lead.personId, name: lead.contactName };
+      return mapDealToLead({ ...payload, id: created.id, status: 'open', [lead.companyId ? 'company' : 'person']: contact });
+    }
+    return mapDealToLead(deal);
+  },
   updateLead: async (apiKey: string, dealId: string, lead: any) =>
     mapDealToLead(await fetchHolded(`${BASE_URL}/v2/crm/deals/${dealId}`, apiKey, {
       method: 'PATCH',
